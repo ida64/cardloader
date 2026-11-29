@@ -23,8 +23,8 @@ All device builds use the `devkitpro/devkita64:libnx26` Docker image and an Atmo
 commit.
 
 ```sh
-# package3 with the hooked kernel
-ATMD=/path/to/Atmosphere sh device/kern/build.sh package3.orig package3
+# hooked kernel; copy the output to sdmc:/atmosphere/mesosphere.bin
+ATMD=/path/to/Atmosphere sh device/kern/build.sh mesosphere.bin
 
 # xci sysmodule
 ATMO=/path/to/Atmosphere sh device/xci/build.sh

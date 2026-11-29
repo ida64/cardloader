@@ -1,11 +1,12 @@
 #!/bin/sh
-# Build package3 with the FS hook host from source.
+# Build mesosphere with the FS hook host from source.
 #
-#   ATMD=/path/to/Atmosphere sh device/kern/build.sh <package3 in> <package3 out>
+#   ATMD=/path/to/Atmosphere sh device/kern/build.sh <mesosphere.bin out>
 #
-# <package3 in> supplies everything except mesosphere (exosphere, fusee, INI1
-# KIPs, splash); use the console's stock package3.orig. The Atmosphere tree must
-# be at the same revision that build came from (3e8915011 for 23.5.0/1.12.2).
+# Copy the output to sdmc:/atmosphere/mesosphere.bin; fusee loads that file in
+# place of the kernel inside package3, so package3 itself stays stock. The
+# Atmosphere tree must be at the revision of the fusee on the SD card
+# (3e8915011 for 23.5.0/1.12.2).
 set -e
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 ATMD=${ATMD:-/tmp/atmosphere}
@@ -30,6 +31,6 @@ python3 "$ROOT/tools/gen_kernel_data.py"
 docker run --rm -v "$ATMD":/ams -w /ams/mesosphere devkitpro/devkita64:libnx26 \
     bash -lc 'make -j8'
 
-# 4. Swap the kernel into the package.
-python3 "$ROOT/tools/splice_mesosphere.py" "$1" \
-    "$ATMD/mesosphere/out/nintendo_nx_arm64_armv8a/release/mesosphere.bin" "$2"
+# 5. Kernel image for sdmc:/atmosphere/mesosphere.bin.
+cp "$ATMD/mesosphere/out/nintendo_nx_arm64_armv8a/release/mesosphere.bin" "$1"
+echo "built $1: copy it to sdmc:/atmosphere/mesosphere.bin"
