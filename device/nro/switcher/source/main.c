@@ -5,17 +5,21 @@
  *
  *   Left/Right move (hold to repeat)   L/R  page
  *   A          insert the highlighted game (hot swap)
- *   Y          refresh                 + or B  exit
+ *   Y          refresh                 X    Setup (FS KIP)
+ *   + or B     exit
  *
  * List and select IPC run on one worker thread, reading icons and titles out
  * of the image files on another; the frame loop only reads GetStatus, which
- * takes no lock in the sysmodule. */
+ * takes no lock in the sysmodule. Setup builds or removes the FS KIP that
+ * puts the hook host into FS (fs_setup.c); it opens by itself when the KIP
+ * on the SD card was built for another firmware. */
 #include <stdio.h>
 #include <string.h>
 #include <switch.h>
 #include <SDL.h>
 
 #include "art.h"
+#include "fs_setup.h"
 #include "gfx.h"
 #include "xci_client.h"
 #include "xci_view.h"
@@ -354,20 +358,35 @@ static void draw_tile(const tile_t *t, int x, bool selected, bool target)
         badge(x + 14, y + TILE - 46, "Inserted");
 }
 
+typedef struct {
+    const char *glyph, *label;
+} hint_t;
+
+#define GLYPH_A    "\uE0A0"
+#define GLYPH_B    "\uE0A1"
+#define GLYPH_X    "\uE0A2"
+#define GLYPH_Y    "\uE0A3"
+#define GLYPH_PLUS "\uE0B5"
+
+static const hint_t MAIN_HINTS[] = {
+    { GLYPH_A, "Insert" }, { GLYPH_Y, "Refresh" }, { GLYPH_X, "Setup" }, { GLYPH_PLUS, "Exit" },
+};
+static const hint_t ERROR_HINTS[] = { { GLYPH_X, "Setup" }, { GLYPH_PLUS, "Exit" } };
+static const hint_t SETUP_HINTS[] = { { GLYPH_A, "Install" }, { GLYPH_Y, "Remove" }, { GLYPH_B, "Back" } };
+
 /* Button hints, right-aligned: glyph (NintendoExt) then label. */
-static void hints(int right, int y)
+static void hints(int right, int y, const hint_t *h, int n)
 {
-    static const struct { const char *glyph, *label; } h[] = {
-        { "\uE0A0", "Insert" }, { "\uE0A3", "Refresh" }, { "\uE0B5", "Exit" },
-    };
     int x = right;
-    for (int i = (int)(sizeof(h) / sizeof(h[0])) - 1; i >= 0; i--) {
+    for (int i = n - 1; i >= 0; i--) {
         x -= gfx_text(&g_gfx, FONT_BODY, h[i].label, x, y, INK, ALIGN_RIGHT, 0);
         x -= 8;
         x -= gfx_text(&g_gfx, FONT_GLYPH, h[i].glyph, x, y, INK, ALIGN_RIGHT, 0);
         x -= 36;
     }
 }
+
+#define HINTS(list) hints(GFX_W - MARGIN / 2 - 8, BAR_Y + 22, list, (int)(sizeof(list) / sizeof(list[0])))
 
 /* Bottom-left: which game the card holds and what FS is doing with it. */
 static void draw_status(int x, int y)
@@ -451,21 +470,81 @@ static void draw(void)
     SDL_SetRenderDrawColor(g_gfx.ren, LINE.r, LINE.g, LINE.b, 255);
     SDL_RenderDrawLine(g_gfx.ren, MARGIN / 2, BAR_Y, GFX_W - MARGIN / 2, BAR_Y);
     draw_status(MARGIN / 2 + 8, BAR_Y + 22);
-    hints(GFX_W - MARGIN / 2 - 8, BAR_Y + 22);
+    HINTS(MAIN_HINTS);
 
     gfx_end(&g_gfx);
+}
+
+static void setup_draw(const fs_setup_status_t *st, const char *msg, bool msg_bad)
+{
+    static const char *const nogc[] = { "off", "on", "not set" };
+    char line[160];
+    gfx_begin(&g_gfx, BG);
+    gfx_text(&g_gfx, FONT_TITLE, "FS hook", MARGIN, TITLE_Y, INK, ALIGN_LEFT, GFX_W - 2 * MARGIN);
+    gfx_text(&g_gfx, FONT_SUB, st->detail, MARGIN, SUB_Y, st->state == FS_KIP_STALE ? BAD : MUTED, ALIGN_LEFT,
+             GFX_W - 2 * MARGIN);
+
+    const int step = gfx_font_height(&g_gfx, FONT_BODY) + 12;
+    int y = ROW_Y - 60;
+    snprintf(line, sizeof(line), "emuMMC: %s", st->emummc ? "on" : "off");
+    gfx_text(&g_gfx, FONT_BODY, line, MARGIN, y, st->emummc ? BAD : INK, ALIGN_LEFT, 0);
+    y += step;
+    snprintf(line, sizeof(line), "nogc (stratosphere.ini): %s", nogc[st->nogc < 0 ? 2 : st->nogc]);
+    gfx_text(&g_gfx, FONT_BODY, line, MARGIN, y, st->nogc == 0 ? INK : BAD, ALIGN_LEFT, 0);
+    y += step;
+    snprintf(line, sizeof(line), "Keys: %s %s", FS_SETUP_KEYS_PATH, st->keys ? "found" : "missing");
+    gfx_text(&g_gfx, FONT_BODY, line, MARGIN, y, st->keys ? INK : BAD, ALIGN_LEFT, 0);
+    y += 2 * step;
+
+    const char *blocker = fs_setup_blocker(st);
+    if (blocker) {
+        gfx_text(&g_gfx, FONT_BODY, blocker, MARGIN, y, PENDING, ALIGN_LEFT, GFX_W - 2 * MARGIN);
+        y += step;
+    }
+    if (msg[0])
+        gfx_text(&g_gfx, FONT_BODY, msg, MARGIN, y, msg_bad ? BAD : OK, ALIGN_LEFT, GFX_W - 2 * MARGIN);
+
+    SDL_SetRenderDrawColor(g_gfx.ren, LINE.r, LINE.g, LINE.b, 255);
+    SDL_RenderDrawLine(g_gfx.ren, MARGIN / 2, BAR_Y, GFX_W - MARGIN / 2, BAR_Y);
+    HINTS(SETUP_HINTS);
+    gfx_end(&g_gfx);
+}
+
+/* Install (A) blocks for a few seconds: BIS read, decryption, the SD write. */
+static void setup_screen(PadState *pad)
+{
+    fs_setup_status_t st;
+    fs_setup_status(&st);
+    char msg[200] = "";
+    bool bad = false;
+    while (appletMainLoop()) {
+        padUpdate(pad);
+        const u64 down = padGetButtonsDown(pad);
+        if (down & HidNpadButton_B)
+            break;
+        if (down & (HidNpadButton_A | HidNpadButton_Y)) {
+            const bool install = (down & HidNpadButton_A) != 0;
+            setup_draw(&st, install ? "Building the FS KIP\xE2\x80\xA6" : "Removing\xE2\x80\xA6", false);
+            bad = !(install ? fs_setup_install(msg, sizeof(msg)) : fs_setup_remove(msg, sizeof(msg)));
+            fs_setup_status(&st);
+        }
+        setup_draw(&st, msg, bad);
+    }
 }
 
 static void error_screen(const char *line1, const char *line2, PadState *pad)
 {
     while (appletMainLoop()) {
         padUpdate(pad);
-        if (padGetButtonsDown(pad) & (HidNpadButton_Plus | HidNpadButton_B))
+        const u64 down = padGetButtonsDown(pad);
+        if (down & (HidNpadButton_Plus | HidNpadButton_B))
             break;
+        if (down & HidNpadButton_X)
+            setup_screen(pad);
         gfx_begin(&g_gfx, BG);
         gfx_text(&g_gfx, FONT_TITLE, line1, MARGIN, TITLE_Y, INK, ALIGN_LEFT, GFX_W - 2 * MARGIN);
         gfx_text(&g_gfx, FONT_SUB, line2, MARGIN, SUB_Y, MUTED, ALIGN_LEFT, GFX_W - 2 * MARGIN);
-        hints(GFX_W - MARGIN / 2 - 8, BAR_Y + 22);
+        HINTS(ERROR_HINTS);
         gfx_end(&g_gfx);
     }
 }
@@ -480,6 +559,12 @@ int main(void)
         return 1;
     }
     xci_sel_init(&g_sel);
+
+    /* A KIP built for another package2 must not survive the next reboot. */
+    fs_setup_status_t fs;
+    fs_setup_status(&fs);
+    if (fs.state == FS_KIP_STALE)
+        setup_screen(&pad);
 
     const Result rc = xciInitialize();
     if (R_FAILED(rc)) {
@@ -517,6 +602,8 @@ int main(void)
             request_select();
         if (down & HidNpadButton_Y)
             request_list();
+        if (down & HidNpadButton_X)
+            setup_screen(&pad);
 
         switch (worker_collect(&g_ipc)) {
         case JOB_LIST:

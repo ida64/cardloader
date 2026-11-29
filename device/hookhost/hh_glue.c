@@ -1,15 +1,14 @@
-/* hh_glue.c - C side of the two detours plus the mount state.
+/* hh_glue.c - C side of the detours plus the mount state.
  *
- * The loader calls hh_init(), hh_attach() with the XCI's extent image and
- * hh_set_cert() with a genuine ASIC certificate, then installs the patches
- * with hh_install(). FS calls hh_exec_c / hh_presence_c through hh_tramp.S.
+ * core/fskip.c builds FS's KIP with this image in front of FS. hh_start
+ * (hh_tramp.S) runs first and enters FS; FS's crt0 calls hh_entry_c through
+ * hh_entry_tramp, and FS calls hh_exec_c / hh_presence_c through the other
+ * trampolines.
  */
 #include "hh.h"
 #include "asic.h"
 #include "mount.h"
 #include "hh_swap.h"
-
-hh_runtime_t hh_runtime;
 
 static gc_asic_t g_asic;
 static gc_mount_t g_mount;
@@ -18,8 +17,8 @@ static bool g_ready;
 
 static hh_window_t *g_window;
 static hh_swap_t g_swap; /* attach/detach and FS's inserted predicate */
-/* FS image base from the crt0 return address, plus where this FS build has
- * its code and its bss objects. Zero until the build is identified. */
+/* FS image base (right after this image), plus where this FS build has its
+ * code and its bss objects. Zero until the build is identified. */
 static uintptr_t g_fs_code;
 static uintptr_t g_fs_bss;
 
@@ -50,40 +49,8 @@ static uint32_t g_exec_last;
 static hh_trace_t g_trace[HH_TRACE_LEN];
 static uint32_t g_trace_seq;
 
-static int embedded_read(void *ctx, void *buf, uint64_t sector, uint32_t count)
-{
-    (void)ctx;
-    uint64_t off = sector << GC_SECTOR_SHIFT;
-    size_t n = (size_t)count << GC_SECTOR_SHIFT;
-    if (off > hh_runtime.xci_size || n > hh_runtime.xci_size - off)
-        return -1;
-    memcpy(buf, (const void *)(uintptr_t)(hh_runtime.xci_addr + off), n);
-    return 0;
-}
-
-static void mount_static(void)
-{
-    if (hh_runtime.path[0]) {
-        size_t n = strlen(hh_runtime.path);
-        if (n >= sizeof(g_mount.path)) {
-            n = sizeof(g_mount.path) - 1;
-        }
-        memcpy(g_mount.path, hh_runtime.path, n);
-        g_mount.path[n] = 0;
-        g_mount.status = GC_MOUNT_MOUNTED;
-    }
-    if (hh_runtime.xci_addr && hh_runtime.xci_size) {
-        gc_bdev_t dev = { embedded_read, NULL };
-        gc_run_t run = { 0, (hh_runtime.xci_size + GC_SECTOR_SIZE - 1) / GC_SECTOR_SIZE };
-        if (gc_image_init(&g_img, &dev, &run, 1, hh_runtime.xci_size) == 0)
-            gc_asic_attach(&g_asic, &g_img);
-    }
-}
-
-/* Offsets into the FS image, as in the FAT32 build of 23.5.0. KIP code is
- * 2 MiB aligned and crt0 sits at its start, so the crt0 return address gives
- * the image base. The exFAT build has the same code and objects further on. */
-#define FS_ALIGN_MASK      0x1FFFFFu
+/* Offsets into the FS image, as in the FAT32 build of 23.5.0. The exFAT
+ * build has the same code and objects further on. */
 static const struct {
     uint32_t code, bss;
 } FS_BUILDS[] = {
@@ -187,14 +154,13 @@ static void window_poll(hh_window_t *w)
 void hh_init(void)
 {
 #ifdef HH_DIAG_ABORT
-    /* Diagnostic: prove the kernel patch reached FS crt0. */
+    /* Diagnostic: prove the FS KIP's crt0 hook reached the hook host. */
     *(volatile uint32_t *)0xDEAD0000u = 0x12345678u;
 #endif
     gc_asic_init(&g_asic, rng_cb, NULL);
     gc_mount_init(&g_mount, NULL, NULL);
     hh_swap_init(&g_swap, &g_asic, &g_img, &g_mount, wake_detector);
     g_ready = true;
-    mount_static();
 }
 
 int hh_attach(gc_image_t *img)
@@ -321,16 +287,19 @@ uint32_t hh_presence_c(void *self)
     return armed;
 }
 
-/* Called once from FS crt0 with the return address into it. Arming never
- * depends on FS asking: the window thread starts here and waits on its own
- * for sm, the sysmodule and the settle delay. */
-void hh_entry_c(uintptr_t lr)
+/* The FS KIP places FS's image directly after this one (hh.ld). */
+extern char hh_fs_image[];
+
+/* Called once from FS crt0, before its .bss is cleared. Arming never depends
+ * on FS asking: the window thread starts here and waits on its own for sm,
+ * the sysmodule and the settle delay. */
+void hh_entry_c(void)
 {
     hh_init();
     static const uint32_t signal_event[] = {
         0xA9BE7BFDu, 0xA9014FF4u, 0x910003FDu, 0xAA0003F3u, 0x91007000u,
     };
-    uintptr_t base = lr & ~(uintptr_t)FS_ALIGN_MASK;
+    const uintptr_t base = (uintptr_t)hh_fs_image;
     for (size_t i = 0; i < sizeof(FS_BUILDS) / sizeof(FS_BUILDS[0]); i++) {
         uintptr_t code = base + FS_BUILDS[i].code;
         if (memcmp((const void *)(code + FS_SIGNAL_EVENT), signal_event, sizeof(signal_event)) == 0) {
