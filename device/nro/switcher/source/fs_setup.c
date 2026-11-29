@@ -268,9 +268,14 @@ bool fs_setup_install(char *msg, size_t cap)
     mkdir("sdmc:/atmosphere/kips", 0777);
     mkdir("sdmc:/switch", 0777);
     mkdir("sdmc:/switch/CardLoader", 0777);
-    if (!write_atomic(SD(FSKIP_KIP_PATH), out, out_len) ||
-        !write_atomic(SD(FSKIP_SRC_PATH), record, strlen(record))) {
-        snprintf(msg, cap, "Writing %s failed (%s).", FSKIP_KIP_PATH, strerror(errno));
+    /* Record first: the xci sysmodule deletes a KIP whose record names another
+     * package2, and a stale record must not meet the new KIP. A failed write
+     * leaves neither file, so no record ever vouches for an old KIP. */
+    if (!write_atomic(SD(FSKIP_SRC_PATH), record, strlen(record)) ||
+        !write_atomic(SD(FSKIP_KIP_PATH), out, out_len)) {
+        snprintf(msg, cap, "Writing the FS KIP failed (%s).", strerror(errno));
+        unlink(SD(FSKIP_KIP_PATH));
+        unlink(SD(FSKIP_SRC_PATH));
         goto done;
     }
     snprintf(msg, cap, "Installed for FS %s. Reboot to load it.", fs->name);

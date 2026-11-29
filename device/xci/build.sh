@@ -11,6 +11,8 @@ mkdir -p "$DEST/source"
 rm -rf "$DEST/source"/*
 cp device/xci/source/*.cpp device/xci/source/*.hpp device/xci/source/*.c device/xci/source/*.h "$DEST/source/"
 cp device/hookhost/hh_window.h "$DEST/source/"
+# FS KIP guard: the source record (fskip_source_matches) and what it pulls in.
+cp core/fskip.c core/fskip.h core/kip.c core/kip.h core/crypto.c core/crypto.h core/gc.h "$DEST/source/"
 cp "$ATMO/stratosphere/memlet/Makefile" "$ATMO/stratosphere/memlet/system_module.mk" "$DEST/"
 cp device/xci/xci.json "$DEST/"
 

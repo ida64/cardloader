@@ -64,8 +64,10 @@ From a computer instead: `make build/mkfskip`, then
 `build/mkfskip <package2> <prod.keys> build/hookhost.bin <SD root>` writes the same two files.
 
 **Before a system update, remove the KIP** (Setup, Y). fusee loads whatever is in `atmosphere/kips/`, so a KIP built
-for the old firmware would run the old FS on the new one, and updates reboot as soon as they are installed. When the
-app finds a KIP that does not match the installed package2, it opens Setup by itself. Deleting
+for the old firmware would run the old FS on the new one. As a backstop, the xci sysmodule compares the installed
+package2 with the KIP's source record at start and every 2 seconds, and deletes the KIP (and logs it) as soon as they
+differ; an update writes package2 shortly before it reboots, so this narrows the risk but cannot rule out a reboot
+that comes first. The app also opens Setup by itself when the KIP does not match. Deleting
 `atmosphere/kips/cardloader_fs.kip` from the SD card on a computer always restores the console's FS.
 
 ## Usage

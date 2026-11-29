@@ -2,6 +2,9 @@
 #include "xci_service.hpp"
 #include "hh_window.h"
 #include "xci_lib.h"
+extern "C" {
+#include "fskip.h"
+}
 
 /* Window ABI shared with the FS hook. device/hookhost/hh_glue.c asserts the
  * same offsets, so a header change that is not rebuilt into both halves fails
@@ -66,6 +69,21 @@ namespace ams::xci {
 
         os::ThreadType g_reader;
         alignas(os::ThreadStackAlignment) u8 g_reader_stack[0x4000];
+
+        /* A system update rewrites package2, and fusee would load the FS KIP
+         * built from the old one at the next boot: the old FS on the new
+         * firmware. So the KIP only lives as long as its package2 (its
+         * FSKIP_SRC_PATH record): checked at start and every KipCheckPeriodMs,
+         * deleted on a mismatch. Updates reboot right after writing package2;
+         * the period keeps the window a reboot can win short, not closed. */
+        constexpr const char *KipPath       = "sdmc:" FSKIP_KIP_PATH;
+        constexpr const char *KipSourcePath = "sdmc:" FSKIP_SRC_PATH;
+        constexpr s64 Package2Offset        = 0x4000; /* after the 16 KiB BootConfig */
+        constexpr size_t Package2HeaderSize = 0x200;  /* signature + encrypted header */
+        constexpr s64 KipCheckPeriodMs      = 2000;
+
+        os::ThreadType g_kip_guard;
+        alignas(os::ThreadStackAlignment) u8 g_kip_guard_stack[0x3000];
 
         constexpr size_t NumServers  = 1;
         constexpr size_t NumSessions = 4; /* the FS hook's GetWindow, clients */
@@ -326,6 +344,73 @@ namespace ams::xci {
             }
         }
 
+        bool Package2HeaderHash(u8 out[crypto::Sha256Generator::HashSize]) {
+            std::unique_ptr<fs::IStorage> storage;
+            u8 header[Package2HeaderSize];
+            if (R_FAILED(fs::OpenBisPartition(std::addressof(storage), fs::BisPartitionId::BootConfigAndPackage2Part1)) ||
+                R_FAILED(storage->Read(Package2Offset, header, sizeof(header)))) {
+                return false;
+            }
+            crypto::GenerateSha256(out, crypto::Sha256Generator::HashSize, header, sizeof(header));
+            return true;
+        }
+
+        enum class KipState { Absent, Current, Removed, Unchecked };
+
+        /* Deletes the FS KIP if the installed package2 is not the one it was
+         * built from. A KIP without a readable record is left alone: there is
+         * nothing to compare. */
+        KipState CheckFsKip() {
+            fs::DirectoryEntryType type;
+            if (R_FAILED(fs::GetEntryType(std::addressof(type), KipPath))) {
+                return KipState::Absent;
+            }
+            char record[FSKIP_SRC_SIZE];
+            u8 hash[crypto::Sha256Generator::HashSize];
+            ReadConfigLine(KipSourcePath, record, sizeof(record));
+            if (record[0] == 0 || !Package2HeaderHash(hash)) {
+                return KipState::Unchecked;
+            }
+            if (fskip_source_matches(record, std::strlen(record), hash)) {
+                return KipState::Current;
+            }
+            R_DISCARD(fs::DeleteFile(KipPath));
+            R_DISCARD(fs::DeleteFile(KipSourcePath));
+            return KipState::Removed;
+        }
+
+        /* Watches for the rest of the session, so a KIP the app's Setup
+         * installs after boot is covered too. A failed read (Unchecked) just
+         * tries again next period. */
+        void KipGuardThread(void *) {
+            for (;;) {
+                os::SleepThread(TimeSpan::FromMilliSeconds(KipCheckPeriodMs));
+                if (CheckFsKip() == KipState::Removed) {
+                    Log("xci: package2 changed (system update?): removed %s, the next boot uses the console's FS\n", KipPath);
+                }
+            }
+        }
+
+        void StartKipGuard() {
+            switch (CheckFsKip()) {
+                case KipState::Absent:
+                    Log("xci: no FS KIP on the SD card\n");
+                    break;
+                case KipState::Unchecked:
+                    Log("xci: FS KIP present without a readable source record, not checked\n");
+                    break;
+                case KipState::Removed:
+                    Log("xci: FS KIP was built for another package2: removed %s\n", KipPath);
+                    break;
+                case KipState::Current:
+                    Log("xci: FS KIP matches the installed package2\n");
+                    break;
+            }
+            R_ABORT_UNLESS(os::CreateThread(std::addressof(g_kip_guard), KipGuardThread, nullptr, g_kip_guard_stack, sizeof(g_kip_guard_stack), 12, -2));
+            os::SetThreadNamePointer(std::addressof(g_kip_guard), "xci-kip-guard");
+            os::StartThread(std::addressof(g_kip_guard));
+        }
+
         void LoadXci() {
             /* boot2 mounts the SD before it launches us; allow for a slow card. */
             Result mount = fs::MountSdCard("sdmc");
@@ -439,6 +524,7 @@ namespace ams {
         std::memset(xci::g_window, 0, xci::WindowSize);
 
         xci::LoadXci();
+        xci::StartKipGuard();
 
         R_ABORT_UNLESS(os::CreateThread(std::addressof(xci::g_reader), xci::ReaderThread, nullptr, xci::g_reader_stack, sizeof(xci::g_reader_stack), 12, -2));
         os::SetThreadNamePointer(std::addressof(xci::g_reader), "xci-reader");
