@@ -7,6 +7,6 @@
 #define HH_PAYLOAD_DATA_SIZE    0x8000u
 #define HH_PAYLOAD_TOTAL        0x10000u
 #define HH_PAYLOAD_FILE_SIZE    0x8008u
-#define HH_OFF_EXEC_TRAMP       0x50u
-#define HH_OFF_PRESENCE_TRAMP   0x68u
-#define HH_OFF_ENTRY_TRAMP      0x7cu
+#define HH_OFF_EXEC_TRAMP       0x74u
+#define HH_OFF_PRESENCE_TRAMP   0x8cu
+#define HH_OFF_ENTRY_TRAMP      0xa0u

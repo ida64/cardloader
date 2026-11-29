@@ -48,7 +48,7 @@ extern const size_t FSKIP_FS_BUILD_COUNT;
 
 /* The hook host as linked by device/hookhost (offsets from hh_payload.h). */
 typedef struct {
-    const uint8_t *image; /* flat image, linked at 0, entry hh_start at 0 */
+    const uint8_t *image; /* flat image, linked at 0: hh_start at 0, MOD0 offset at +4 */
     size_t image_size;
     uint32_t total;       /* HH_PAYLOAD_TOTAL: mapped size, page-aligned */
     uint32_t text_size;   /* HH_PAYLOAD_TEXT_SIZE */

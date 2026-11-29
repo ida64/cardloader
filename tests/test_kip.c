@@ -172,11 +172,15 @@ static blob_t fake_fs(uint32_t shift, uint64_t program_id, uint32_t svc_group4_c
 
 static uint8_t g_payload[0x9000];
 
+/* Like hh_start: "b +8", the MOD0 offset, and a MOD0 header there. */
 static fskip_payload_t fake_payload(void)
 {
     for (size_t i = 0; i < sizeof(g_payload); i++)
         g_payload[i] = (uint8_t)(0xC0 ^ i);
-    return (fskip_payload_t){ g_payload, sizeof(g_payload), 0x10000, 0x7000, 0x40, 0x58, 0x6C };
+    wr32(g_payload, 0x14000002u);
+    wr32(g_payload + 4, 0x30);
+    memcpy(g_payload + 0x30, "MOD0", 4);
+    return (fskip_payload_t){ g_payload, sizeof(g_payload), 0x10000, 0x7000, 0x50, 0x68, 0x7C };
 }
 
 static bool has_svc(const kip_header_t *h, unsigned svc)
@@ -299,6 +303,11 @@ static void test_build_synthetic(void)
     bad = p;
     bad.exec = bad.text_size;
     chk("trampoline outside .text refused", fskip_build(b.kip, b.len, fat, &bad, out, cap, &n) == FSKIP_ERR_PAYLOAD);
+    wr32(g_payload + 4, 0x128FFFC0u); /* an instruction where FS reads the MOD0 offset */
+    chk("payload without a MOD0 offset refused", fskip_build(b.kip, b.len, fat, &p, out, cap, &n) == FSKIP_ERR_PAYLOAD);
+    wr32(g_payload + 4, 0x34);
+    chk("MOD0 offset to no MOD0 refused", fskip_build(b.kip, b.len, fat, &p, out, cap, &n) == FSKIP_ERR_PAYLOAD);
+    wr32(g_payload + 4, 0x30);
     kip_header_t h;
     memcpy(&h, b.kip, sizeof(h));
     h.seg[KIP_RO].address = 0x19C000; /* overlaps the end of .text */

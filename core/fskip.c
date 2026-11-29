@@ -99,11 +99,17 @@ size_t fskip_size(const uint8_t *fs_kip, size_t len, const fskip_payload_t *p)
     return KIP_HEADER_SIZE + (size_t)p->total + h.seg[KIP_RX].size + h.seg[KIP_RO].size + h.seg[KIP_RW].size;
 }
 
+/* Besides the offsets fitting the image: FS's crt0 registers every executable
+ * Code region as a module through the MOD0 header whose offset is the word at
+ * +4, and stops for good on a region without one, so the image needs it. */
 static bool payload_ok(const fskip_payload_t *p)
 {
-    return p->image && p->total % KIP_PAGE_SIZE == 0 && p->image_size <= p->total &&
-           p->text_size <= p->total && p->exec + 4 <= p->text_size && p->presence + 4 <= p->text_size &&
-           p->entry + 4 <= p->text_size;
+    if (!p->image || p->image_size < 8)
+        return false;
+    const uint32_t mod0 = rd32(p->image + 4);
+    return mod0 % 4 == 0 && (uint64_t)mod0 + 0x1C <= p->image_size && memcmp(p->image + mod0, "MOD0", 4) == 0 &&
+           p->total % KIP_PAGE_SIZE == 0 && p->image_size <= p->total && p->text_size <= p->total &&
+           p->exec + 4 <= p->text_size && p->presence + 4 <= p->text_size && p->entry + 4 <= p->text_size;
 }
 
 int fskip_build(const uint8_t *fs_kip, size_t len, const fskip_fs_t *fs, const fskip_payload_t *p,
