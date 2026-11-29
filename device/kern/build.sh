@@ -23,7 +23,7 @@ docker run --rm -v "$ROOT":/work -w /work devkitpro/devkita64:libnx26 \
 python3 "$ROOT/tools/gen_hh_layout.py"
 cp "$ROOT/device/hookhost/hh_payload.h"        "$MESO/include/kern_hh_payload.h"
 
-# 3. Test XCI as kernel data (g_hh_xci), payload blob from build/hookhost.bin.
+# 3. Payload blob from build/hookhost.bin as kernel data (g_hh_payload).
 python3 "$ROOT/tools/gen_kernel_data.py"
 
 # 4. Kernel.

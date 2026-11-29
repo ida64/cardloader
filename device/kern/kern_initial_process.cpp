@@ -18,7 +18,6 @@
 
 namespace ams::kern::impl {
     extern const u8 g_hh_payload[];
-    extern const u8 g_hh_xci[];
 }
 
 namespace ams::kern {
@@ -43,16 +42,12 @@ namespace ams::kern {
          * mapped into the FS process's alias-code region after creation. */
         constexpr u64 HookFsProgramId    = 0x0100000000000000ULL;
         constexpr size_t HookPayloadSize = HH_PAYLOAD_TOTAL;
-        constexpr size_t HookXciSize     = 68096;
-        constexpr size_t HookXciPages    = (HookXciSize + PageSize - 1) / PageSize;
-        constexpr size_t HookMapSize     = HH_PAYLOAD_TOTAL + HookXciPages * PageSize;
         constexpr size_t HookTextSize    = HH_PAYLOAD_TEXT_SIZE;
         constexpr size_t HookRoSize      = HH_PAYLOAD_RO_SIZE;
         constexpr size_t HookDataSize    = HH_PAYLOAD_DATA_SIZE;
         constexpr u64 HookExecOffset     = HH_OFF_EXEC_TRAMP;
         constexpr u64 HookPresenceOffset = HH_OFF_PRESENCE_TRAMP;
         constexpr u64 HookEntryOffset    = HH_OFF_ENTRY_TRAMP;
-        constexpr size_t HookRuntimeOffset = HH_OFF_RUNTIME - HH_PAYLOAD_DATA_VA;
         /* FS 23.5.0. The exFAT build has the same code 0xB200 further on. */
         constexpr u32 HookSiteExecutor   = 0x18C3B0;
         constexpr u32 HookSitePresence2  = 0x18F280; /* real inserted predicate */
@@ -215,8 +210,8 @@ namespace ams::kern {
                  * FS's code. Use the unused MapHuge gap before the code instead. */
                 const bool is_fs = (params.program_id == HookFsProgramId);
                 bool hook_fs = false;
-                MESOSPHERE_ABORT_UNLESS(!is_fs || params.code_address >= HookMapSize);
-                const KProcessAddress hook_va = is_fs ? util::AlignDown(params.code_address - HookMapSize, PageSize) : params.code_address;
+                MESOSPHERE_ABORT_UNLESS(!is_fs || params.code_address >= HookPayloadSize);
+                const KProcessAddress hook_va = is_fs ? util::AlignDown(params.code_address - HookPayloadSize, PageSize) : params.code_address;
                 const u64 hook_base = GetInteger(hook_va);
 
                 /* Create the process. */
@@ -345,34 +340,23 @@ namespace ams::kern {
                 /* Set the process's memory permissions. */
                 MESOSPHERE_R_ABORT_UNLESS(reader.SetMemoryPermissions(new_process->GetPageTable(), params));
 
-                /* Map the hook host and test XCI into FS's alias-code region. */
+                /* Map the hook host into FS's alias-code region. */
                 if (hook_fs) {
                     KPageGroup hh_text(Kernel::GetSystemSystemResource().GetBlockInfoManagerPointer());
                     KPageGroup hh_ro(Kernel::GetSystemSystemResource().GetBlockInfoManagerPointer());
                     KPageGroup hh_data(Kernel::GetSystemSystemResource().GetBlockInfoManagerPointer());
-                    KPageGroup hh_xci(Kernel::GetSystemSystemResource().GetBlockInfoManagerPointer());
 
                     MESOSPHERE_R_ABORT_UNLESS(Kernel::GetMemoryManager().AllocateAndOpen(std::addressof(hh_text), HookTextSize / PageSize, 1, KMemoryManager::EncodeOption(dst_pool, KMemoryManager::Direction_FromFront)));
                     MESOSPHERE_R_ABORT_UNLESS(Kernel::GetMemoryManager().AllocateAndOpen(std::addressof(hh_ro), HookRoSize / PageSize, 1, KMemoryManager::EncodeOption(dst_pool, KMemoryManager::Direction_FromFront)));
                     MESOSPHERE_R_ABORT_UNLESS(Kernel::GetMemoryManager().AllocateAndOpen(std::addressof(hh_data), HookDataSize / PageSize, 1, KMemoryManager::EncodeOption(dst_pool, KMemoryManager::Direction_FromFront)));
-                    MESOSPHERE_R_ABORT_UNLESS(Kernel::GetMemoryManager().AllocateAndOpen(std::addressof(hh_xci), HookXciPages, 1, KMemoryManager::EncodeOption(dst_pool, KMemoryManager::Direction_FromFront)));
 
                     HookCopyAndZero(hh_text, impl::g_hh_payload, HookTextSize);
                     HookCopyAndZero(hh_ro, impl::g_hh_payload + HookTextSize, HookRoSize);
                     HookCopyAndZero(hh_data, impl::g_hh_payload + HookTextSize + HookRoSize, HookDataSize);
-                    HookCopyAndZero(hh_xci, impl::g_hh_xci, HookXciSize);
-
-                    struct HookRuntime {
-                        u64 xci_addr;
-                        u64 xci_size;
-                        char path[256];
-                    } runtime = { hook_base + HookPayloadSize, HookXciSize, "embedded" };
-                    HookWriteToPageGroup(hh_data, HookRuntimeOffset, std::addressof(runtime), sizeof(runtime));
 
                     MESOSPHERE_R_ABORT_UNLESS(new_process->GetPageTable().MapPageGroup(hook_va, hh_text, KMemoryState_AliasCode, KMemoryPermission_UserReadExecute));
                     MESOSPHERE_R_ABORT_UNLESS(new_process->GetPageTable().MapPageGroup(hook_va + HookTextSize, hh_ro, KMemoryState_AliasCode, KMemoryPermission_UserRead));
                     MESOSPHERE_R_ABORT_UNLESS(new_process->GetPageTable().MapPageGroup(hook_va + HookTextSize + HookRoSize, hh_data, KMemoryState_AliasCodeData, KMemoryPermission_UserReadWrite));
-                    MESOSPHERE_R_ABORT_UNLESS(new_process->GetPageTable().MapPageGroup(hook_va + HookPayloadSize, hh_xci, KMemoryState_AliasCodeData, KMemoryPermission_UserReadWrite));
                 }
 
                 /* Register the process. */
