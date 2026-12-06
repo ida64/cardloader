@@ -5,10 +5,6 @@ CardLoader lets the Nintendo Switch load XCI game images from the SD card.
 <img width="640" height="360" alt="image" src="https://github.com/user-attachments/assets/2835f56f-ac89-4165-b28a-54905a0d3772" />
 <img width="640" height="360" alt="image" src="https://github.com/user-attachments/assets/551f2e06-2c04-45c9-baff-2d5354b2554f" />
 
-
-Target: FS 23.5.0 (FAT32 and exFAT builds) on Atmosphère 1.12.2, with stock Atmosphère: no kernel or package3
-changes.
-
 ## Host build and tests
 
 Requires a C11 compiler and Python 3.
