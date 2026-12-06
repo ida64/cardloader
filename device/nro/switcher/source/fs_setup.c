@@ -1,5 +1,6 @@
 #include "fs_setup.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,7 @@
 
 #define SD(path)          "sdmc:" path
 #define STRATOSPHERE_INI  "sdmc:/atmosphere/config/stratosphere.ini"
+#define HEKATE_BACKUP     "sdmc:/backup"
 #define PKG2_OFFSET       0x4000u /* after the 16 KiB BootConfig */
 #define PKG2_PARTITION    0x800000u
 #define BIS_ALIGN         0x200u
@@ -105,13 +107,79 @@ static Result read_package2(u64 offset, void *buf, size_t len)
     return rc;
 }
 
-static Result package2_header_hash(u8 out[32])
+/* a + b into out; false when it does not fit. */
+static bool join(char *out, size_t cap, const char *a, const char *b)
 {
-    u8 raw[PKG2_HEADER_SIZE];
-    const Result rc = read_package2(0, raw, sizeof(raw));
-    if (R_SUCCEEDED(rc))
-        gc_sha256(raw, sizeof(raw), out);
-    return rc;
+    const int n = snprintf(out, cap, "%s%s", a, b);
+    return n >= 0 && (size_t)n < cap;
+}
+
+/* Whether dir/pkg2_encr.bin starts with this package2 header. */
+static bool same_package2(const char *dir, const u8 raw[PKG2_HEADER_SIZE])
+{
+    char path[FS_SETUP_PATH_MAX];
+    if (!join(path, sizeof(path), dir, "/pkg2_encr.bin"))
+        return false;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return false;
+    u8 head[PKG2_HEADER_SIZE];
+    const bool same = fread(head, 1, sizeof(head), f) == sizeof(head) && memcmp(head, raw, sizeof(head)) == 0;
+    fclose(f);
+    return same;
+}
+
+/* The first dir/ini/<name>.kip1 that is a known FS build. */
+static char *known_fs_kip(const char *dir, char *path, size_t path_cap, size_t *len)
+{
+    char ini[FS_SETUP_PATH_MAX];
+    if (!join(ini, sizeof(ini), dir, "/ini/"))
+        return NULL;
+    DIR *d = opendir(ini);
+    if (!d)
+        return NULL;
+    char *kip = NULL;
+    struct dirent *e;
+    while (!kip && (e = readdir(d)) != NULL) {
+        const size_t n = strlen(e->d_name);
+        if (n < 5 || strcmp(e->d_name + n - 5, ".kip1") != 0 || !join(path, path_cap, ini, e->d_name))
+            continue;
+        kip = slurp(path, len);
+        if (kip && !fskip_identify((const u8 *)kip, *len)) {
+            free(kip);
+            kip = NULL;
+        }
+    }
+    closedir(d);
+    return kip;
+}
+
+/* hekate's Tools > Dump Package1/2 decrypts package2 with keys it derives
+ * itself and writes sdmc:/backup/<eMMC id>/pkg/main/pkg2/pkg2_encr.bin (the
+ * package as stored) and ini/<name>.kip1 (each INI1 KIP as stored). That is
+ * FS without prod.keys, which Lockpick_RCM cannot produce for 23.5.0. Only a
+ * dump of the installed package2 counts, and only a KIP fskip_identify knows.
+ * Returns the KIP (malloc'd) and its path, or NULL. */
+static char *hekate_fs_kip(const u8 raw[PKG2_HEADER_SIZE], char *path, size_t path_cap, size_t *len)
+{
+    path[0] = 0;
+    DIR *backup = opendir(HEKATE_BACKUP);
+    if (!backup)
+        return NULL;
+    char *kip = NULL;
+    struct dirent *e;
+    while (!kip && (e = readdir(backup)) != NULL) {
+        if (e->d_name[0] == '.')
+            continue;
+        char dir[FS_SETUP_PATH_MAX];
+        const int n = snprintf(dir, sizeof(dir), HEKATE_BACKUP "/%s/pkg/main/pkg2", e->d_name);
+        if (n > 0 && (size_t)n < sizeof(dir) && same_package2(dir, raw))
+            kip = known_fs_kip(dir, path, path_cap, len);
+    }
+    closedir(backup);
+    if (!kip)
+        path[0] = 0;
+    return kip;
 }
 
 void fs_setup_status(fs_setup_status_t *s)
@@ -121,6 +189,13 @@ void fs_setup_status(fs_setup_status_t *s)
     s->nogc = read_nogc();
     s->keys = exists(FS_SETUP_KEYS_PATH);
 
+    u8 raw[PKG2_HEADER_SIZE];
+    const Result rc = read_package2(0, raw, sizeof(raw));
+    if (R_SUCCEEDED(rc)) {
+        size_t len;
+        free(hekate_fs_kip(raw, s->dump, sizeof(s->dump), &len));
+    }
+
     if (!exists(SD(FSKIP_KIP_PATH))) {
         s->state = FS_KIP_NONE;
         snprintf(s->detail, sizeof(s->detail), "Not installed: the console boots its own FS.");
@@ -129,7 +204,8 @@ void fs_setup_status(fs_setup_status_t *s)
     size_t len;
     char *record = slurp(SD(FSKIP_SRC_PATH), &len);
     u8 hash[32];
-    const Result rc = package2_header_hash(hash);
+    if (R_SUCCEEDED(rc))
+        gc_sha256(raw, sizeof(raw), hash);
     if (!record || R_FAILED(rc)) {
         s->state = FS_KIP_UNKNOWN;
         if (!record)
@@ -156,8 +232,8 @@ const char *fs_setup_blocker(const fs_setup_status_t *s)
         return "nogc is on: fusee refuses a modified FS. Set nogc = 0 in stratosphere.ini.";
     if (s->nogc < 0)
         return "Set nogc = 0 in stratosphere.ini: unset, fusee may enable nogc and refuse FS.";
-    if (!s->keys)
-        return "sdmc:/switch/prod.keys not found: dump the keys with Lockpick_RCM.";
+    if (!s->dump[0] && !s->keys)
+        return "No FS source: in hekate, Tools > Dump Package1/2, then Install.";
     return NULL;
 }
 
@@ -189,14 +265,11 @@ bool fs_setup_install(char *msg, size_t cap)
     }
 
     bool ok = false;
-    size_t keys_len;
-    char *keys_text = slurp(FS_SETUP_KEYS_PATH, &keys_len);
+    char *keys_text = NULL, *dump_kip = NULL;
     u8 *pkg = NULL, *out = NULL;
-    pkg2_keys_t keys;
-    if (!keys_text || pkg2_keys_parse(keys_text, keys_len, &keys) == 0) {
-        snprintf(msg, cap, "No package2_key entries in %s.", FS_SETUP_KEYS_PATH);
-        goto done;
-    }
+    const u8 *kip;
+    size_t kip_len;
+    int err;
 
     u8 raw[PKG2_HEADER_SIZE];
     Result rc = read_package2(0, raw, sizeof(raw));
@@ -204,34 +277,47 @@ bool fs_setup_install(char *msg, size_t cap)
         snprintf(msg, cap, "Cannot read package2 from BIS (0x%x).", rc);
         goto done;
     }
-    pkg2_header_t h;
-    int err = pkg2_header_open(raw, &keys, &h);
-    if (err == PKG2_ERR_KEY) {
-        snprintf(msg, cap, "prod.keys lacks this firmware's package2_key: redump with Lockpick_RCM.");
-        goto done;
-    }
-    if (err || h.total_size > PKG2_PARTITION - PKG2_OFFSET) {
-        snprintf(msg, cap, "%s", pkg2_strerror(err ? err : PKG2_ERR_FORMAT));
-        goto done;
-    }
-    const size_t read_len = (h.total_size + BIS_ALIGN - 1) & ~(size_t)(BIS_ALIGN - 1);
-    pkg = malloc(read_len);
-    if (!pkg || R_FAILED(rc = read_package2(0, pkg, read_len))) {
-        snprintf(msg, cap, pkg ? "Cannot read package2 from BIS (0x%x)." : "Out of memory.", rc);
-        goto done;
-    }
     u8 pkg2_hash[32];
-    gc_sha256(pkg, PKG2_HEADER_SIZE, pkg2_hash);
+    gc_sha256(raw, sizeof(raw), pkg2_hash);
 
-    const u8 *ini, *kip;
-    size_t ini_len, kip_len;
-    if ((err = pkg2_find_ini1(pkg, read_len, &h, &ini, &ini_len)) != 0) {
-        snprintf(msg, cap, "%s", pkg2_strerror(err));
-        goto done;
-    }
-    if (ini1_find(ini, ini_len, FSKIP_PROGRAM_ID, &kip, &kip_len) != 0) {
-        snprintf(msg, cap, "No FS in the package2's INI1.");
-        goto done;
+    char dump_path[FS_SETUP_PATH_MAX];
+    if ((dump_kip = hekate_fs_kip(raw, dump_path, sizeof(dump_path), &kip_len)) != NULL) {
+        kip = (const u8 *)dump_kip;
+    } else {
+        size_t keys_len;
+        pkg2_keys_t keys;
+        keys_text = slurp(FS_SETUP_KEYS_PATH, &keys_len);
+        if (!keys_text || pkg2_keys_parse(keys_text, keys_len, &keys) == 0) {
+            snprintf(msg, cap, "No hekate dump of this package2 and no package2_key entries in %s.",
+                     FS_SETUP_KEYS_PATH);
+            goto done;
+        }
+        pkg2_header_t h;
+        err = pkg2_header_open(raw, &keys, &h);
+        if (err == PKG2_ERR_KEY) {
+            snprintf(msg, cap, "prod.keys lacks this firmware's package2_key: in hekate, Tools > Dump Package1/2.");
+            goto done;
+        }
+        if (err || h.total_size > PKG2_PARTITION - PKG2_OFFSET) {
+            snprintf(msg, cap, "%s", pkg2_strerror(err ? err : PKG2_ERR_FORMAT));
+            goto done;
+        }
+        const size_t read_len = (h.total_size + BIS_ALIGN - 1) & ~(size_t)(BIS_ALIGN - 1);
+        pkg = malloc(read_len);
+        if (!pkg || R_FAILED(rc = read_package2(0, pkg, read_len))) {
+            snprintf(msg, cap, pkg ? "Cannot read package2 from BIS (0x%x)." : "Out of memory.", rc);
+            goto done;
+        }
+        const u8 *ini;
+        size_t ini_len;
+        if ((err = pkg2_find_ini1(pkg, read_len, &h, &ini, &ini_len)) != 0) {
+            snprintf(msg, cap, "%s", pkg2_strerror(err));
+            goto done;
+        }
+        if (ini1_find(ini, ini_len, FSKIP_PROGRAM_ID, &kip, &kip_len) != 0) {
+            snprintf(msg, cap, "No FS in the package2's INI1.");
+            goto done;
+        }
     }
     const fskip_fs_t *fs = fskip_identify(kip, kip_len);
     if (!fs) {
@@ -285,6 +371,7 @@ done:
     free(out);
     free(pkg);
     free(keys_text);
+    free(dump_kip);
     return ok;
 }
 

@@ -492,8 +492,12 @@ static void setup_draw(const fs_setup_status_t *st, const char *msg, bool msg_ba
     snprintf(line, sizeof(line), "nogc (stratosphere.ini): %s", nogc[st->nogc < 0 ? 2 : st->nogc]);
     gfx_text(&g_gfx, FONT_BODY, line, MARGIN, y, st->nogc == 0 ? INK : BAD, ALIGN_LEFT, 0);
     y += step;
-    snprintf(line, sizeof(line), "Keys: %s %s", FS_SETUP_KEYS_PATH, st->keys ? "found" : "missing");
-    gfx_text(&g_gfx, FONT_BODY, line, MARGIN, y, st->keys ? INK : BAD, ALIGN_LEFT, 0);
+    if (st->dump[0])
+        snprintf(line, sizeof(line), "FS source: %s", st->dump + sizeof("sdmc:") - 1);
+    else
+        snprintf(line, sizeof(line), "FS source: %s", st->keys ? FS_SETUP_KEYS_PATH : "none (hekate: Dump Package1/2)");
+    gfx_text(&g_gfx, FONT_BODY, line, MARGIN, y, st->dump[0] || st->keys ? INK : BAD, ALIGN_LEFT,
+             GFX_W - 2 * MARGIN);
     y += 2 * step;
 
     const char *blocker = fs_setup_blocker(st);

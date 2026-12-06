@@ -37,15 +37,18 @@ make tesla
 
 ## Installing the FS hook
 
-1. Dump the console's keys with Lockpick_RCM so `sdmc:/switch/prod.keys` holds the `package2_key` of the installed
-   firmware (23.5.0 needs `package2_key_16`). spl never releases package2 keys, so a key file is the only source.
+1. In hekate, Tools > Dump Package1/2. It decrypts package2 itself and writes the FS KIP to
+   `sdmc:/backup/<eMMC id>/pkg/main/pkg2/ini/`. Lockpick_RCM cannot derive the `package2_key` of 23.5.0, and spl
+   never releases package2 keys; a `sdmc:/switch/prod.keys` that has the key also works. Redo the dump after a
+   system update: only a dump of the installed package2 is used.
 2. Set `nogc = 0` under `[stratosphere]` in `sdmc:/atmosphere/config/stratosphere.ini`. fusee stops the boot when it
    cannot identify FS while nogc is on, and with the key unset it turns nogc on by itself on consoles whose fuses are
    behind the firmware. nogc = 0 lets FS update the game card controller firmware on such consoles, which cannot be
    undone.
 3. Boot without emuMMC: fusee also stops the boot on an unidentified FS when emuMMC is on.
-4. Open the CardLoader app, press X (Setup), then A (Install). It reads package2 from `BCPKG2-1-Normal-Main`,
-   writes `sdmc:/atmosphere/kips/cardloader_fs.kip` and records its source in `sdmc:/switch/CardLoader/fs_kip.src`.
+4. Open the CardLoader app, press X (Setup), then A (Install). It takes FS from the hekate dump (or decrypts package2
+   from `BCPKG2-1-Normal-Main` with the keys), writes `sdmc:/atmosphere/kips/cardloader_fs.kip` and records its
+   source in `sdmc:/switch/CardLoader/fs_kip.src`.
    Reboot.
 
 From a computer instead: `make build/mkfskip`, then
