@@ -5,7 +5,8 @@
  *   - session key/iv = HMAC-SHA256(LAFW type, asic_random || host_random)
  *   - challenge ops 0x06..0x09: AES-128-CBC with the session iv
  *   - after ChangeModeToSecure (0x0A): AES-128-CTR keyed from CvValue
- * The host random is known a priori because FS's RNG hook forces 0x11.
+ * The host random is known a priori: the FS KIP (core/fskip.c) makes FS's
+ * game card random wrapper fill it with 0x11.
  */
 #ifndef GC_LOTUS3_H
 #define GC_LOTUS3_H

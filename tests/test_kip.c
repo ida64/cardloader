@@ -135,6 +135,11 @@ typedef struct {
     size_t len;
 } blob_t;
 
+/* FS's game card random wrapper (core/fskip.c), with any BL target. */
+static const uint32_t GC_RANDOM[] = { 0xA9BF7BFDu, 0x910003FDu, 0xAA0103E0u, 0xAA0203E1u, 0x9400B12Cu, 0x7100001Fu,
+                                      0x529B0048u, 0x72A00288u, 0x1A8803E0u, 0xA8C17BFDu, 0xD65F03C0u };
+#define GC_RANDOM_AT 0x190480u
+
 /* An uncompressed KIP shaped like FS: the expected words at the hook sites
  * (shifted), a BL at crt0+0x30, recognisable bytes elsewhere. */
 static blob_t fake_fs(uint32_t shift, uint64_t program_id, uint32_t svc_group4_cap)
@@ -167,6 +172,8 @@ static blob_t fake_fs(uint32_t shift, uint64_t program_id, uint32_t svc_group4_c
     wr32(t + 0x18F280 + shift, 0xA9BF7BFDu);
     wr32(t + 0x187A1C + shift, 0x9400265Du);
     wr32(t + 0x187B30 + shift, 0x940020A4u);
+    for (size_t i = 0; i < sizeof(GC_RANDOM) / sizeof(GC_RANDOM[0]); i++)
+        wr32(t + GC_RANDOM_AT + shift + 4 * i, GC_RANDOM[i]);
     return b;
 }
 
@@ -194,7 +201,7 @@ static bool has_svc(const kip_header_t *h, unsigned svc)
 }
 
 /* Checks an output KIP against its source: layout, payload, FS bytes equal
- * except the five patched words, and what those words became. */
+ * except the patched words, and what those words became. */
 static void check_output(const uint8_t *src, size_t src_len, const uint8_t *out, size_t out_len,
                          const fskip_payload_t *p, uint32_t shift)
 {
@@ -228,11 +235,14 @@ static void check_output(const uint8_t *src, size_t src_len, const uint8_t *out,
         segs[i] = malloc(s.seg[i].size);
     chk("source unpacks", kip_unpack(src, &s, segs) == 0);
     const uint8_t *fs = text + p->total;
-    const uint32_t patched[] = { 0x30, 0x18C3B0 + shift, 0x18F280 + shift, 0x187A1C + shift, 0x187B30 + shift };
+    const uint32_t rng = GC_RANDOM_AT + shift + 16; /* from the BL on */
+    const uint32_t patched[] = { 0x30,      0x18C3B0 + shift, 0x18F280 + shift, 0x187A1C + shift, 0x187B30 + shift,
+                                 rng,       rng + 4,          rng + 8,          rng + 12,         rng + 16 };
+    const size_t npatched = sizeof(patched) / sizeof(patched[0]);
     int same = 1;
     for (uint32_t off = 0; off < s.seg[KIP_RX].size; off += 4) {
         bool hit = false;
-        for (size_t k = 0; k < 5; k++)
+        for (size_t k = 0; k < npatched; k++)
             hit |= off == patched[k];
         size_t n = s.seg[KIP_RX].size - off < 4 ? s.seg[KIP_RX].size - off : 4;
         if (!hit && memcmp(fs + off, segs[KIP_RX] + off, n) != 0)
@@ -251,6 +261,15 @@ static void check_output(const uint8_t *src, size_t src_len, const uint8_t *out,
         branch_target(rd32(fs + patched[2]), base + patched[2], 0x14000000u) == p->presence);
     chk("InitialData check MOV W0,#0", rd32(fs + patched[3]) == 0x52800000u);
     chk("card cert verify MOV W0,#0", rd32(fs + patched[4]) == 0x52800000u);
+    /* What the wrapper now runs: MOV W8,#0x11; STRB W8,[X0],#1; SUBS X1,X1,#1;
+     * B.NE STRB; MOV W0,WZR. X0/X1 are the caller's buffer/size after the
+     * wrapper's two MOVs, which stay. */
+    const uint32_t fill[] = { 0x52800228u, 0x38001408u, 0xF1000421u, 0x54FFFFC1u, 0x2A1F03E0u };
+    int filled = rd32(fs + rng - 8) == 0xAA0103E0u && rd32(fs + rng - 4) == 0xAA0203E1u;
+    for (size_t i = 0; i < 5; i++)
+        filled &= rd32(fs + rng + 4 * i) == fill[i];
+    chk("game card random fills 0x11 and succeeds", filled);
+    chk("wrapper epilogue kept", rd32(fs + rng + 20) == 0xA8C17BFDu && rd32(fs + rng + 24) == 0xD65F03C0u);
     for (int i = 0; i < KIP_SEGMENTS; i++)
         free(segs[i]);
 }
@@ -284,6 +303,11 @@ static void test_build_synthetic(void)
     chk("exFAT sites absent", fskip_build(b.kip, b.len, &FSKIP_FS_BUILDS[1], &p, out, cap, &n) == FSKIP_ERR_SITES);
     wr32(b.kip + KIP_HEADER_SIZE + 0x30, 0xD503201Fu);
     chk("crt0 without BL refused", fskip_build(b.kip, b.len, fat, &p, out, cap, &n) == FSKIP_ERR_SITES);
+    free(b.kip);
+
+    b = fake_fs(0, FSKIP_PROGRAM_ID, 0);
+    wr32(b.kip + KIP_HEADER_SIZE + GC_RANDOM_AT + 4 * 6, 0x52800000u); /* another Result */
+    chk("other game card random wrapper refused", fskip_build(b.kip, b.len, fat, &p, out, cap, &n) == FSKIP_ERR_SITES);
     free(b.kip);
 
     b = fake_fs(0, 0x0100000000000001ULL, 0);

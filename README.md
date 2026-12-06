@@ -62,7 +62,3 @@ that comes first. The app also opens Setup by itself when the KIP does not match
 
 Put images in `sdmc:/xci/`, either as `name.xci` or split as `name.xc0` + `name.xc1`. Open CardLoader (the app or the
 overlay) and select a game. The slot starts empty at boot. The sysmodule logs to `sdmc:/switch/CardLoader/xci.log`.
-
-## FS Patch
-
-System module patch for gamecard fs rng is available at https://github.com/ida64/sys-patch but is not upstream yet.

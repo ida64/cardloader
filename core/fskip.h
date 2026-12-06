@@ -16,6 +16,7 @@
  *   inserted predicate STP X29, ...  -> B  hh_presence_tramp
  *   InitialData check BL             -> MOV W0, #0
  *   card cert verify  BL             -> MOV W0, #0
+ *   game card random  BL csrng, ...  -> fill with 0x11, return success
  *
  * Every branch is PC-relative, so the KIP works at whatever address the
  * kernel picks. FS is identified by the SHA-256 of its KIP (the hash fusee

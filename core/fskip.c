@@ -23,6 +23,7 @@ const size_t FSKIP_FS_BUILD_COUNT = sizeof(FSKIP_FS_BUILDS) / sizeof(FSKIP_FS_BU
 #define SITE_INITDATA  0x187A1Cu /* BL sub_191390: InitialData check */
 #define SITE_CARD_CERT 0x187B30u /* BL sub_18FDC0: card certificate RSA verify */
 #define SITE_CRT0_BSS  0x30u     /* crt0's BL memset over .bss, in every build */
+#define SITE_GC_RANDOM 0x190480u /* game card random wrapper, the words below */
 
 static const struct {
     uint32_t offset, insn;
@@ -31,6 +32,33 @@ static const struct {
     { SITE_PRESENCE, 0xA9BF7BFDu },
     { SITE_INITDATA, 0x9400265Du },
     { SITE_CARD_CERT, 0x940020A4u },
+};
+
+/* Result wrapper(void *, void *buf, size_t size) around the csrng client: its
+ * only callers, all in the game card code, fill 0x20-byte host randoms. From
+ * the BL on it becomes a fill with 0x11 that returns success, so the host
+ * random of the card session is the constant the hook host assumes
+ * (core/lotus3.h). */
+static const uint32_t GC_RANDOM[] = {
+    0xA9BF7BFDu, /* STP X29, X30, [SP, #-0x10]! */
+    0x910003FDu, /* MOV X29, SP */
+    0xAA0103E0u, /* MOV X0, X1 */
+    0xAA0203E1u, /* MOV X1, X2 */
+    0x94000000u, /* BL csrng GenerateRandomBytes (target not compared) */
+    0x7100001Fu, /* CMP W0, #0 */
+    0x529B0048u, /* MOV W8, #0xD802 */
+    0x72A00288u, /* MOVK W8, #0x14, LSL #16 */
+    0x1A8803E0u, /* CSEL W0, WZR, W8, EQ */
+    0xA8C17BFDu, /* LDP X29, X30, [SP], #0x10 */
+    0xD65F03C0u, /* RET */
+};
+#define GC_RANDOM_CALL 4 /* index of the BL; the fill replaces it and the result conversion */
+static const uint32_t GC_RANDOM_FILL[] = {
+    0x52800228u, /* MOV W8, #0x11 */
+    0x38001408u, /* STRB W8, [X0], #1 */
+    0xF1000421u, /* SUBS X1, X1, #1 */
+    0x54FFFFC1u, /* B.NE STRB */
+    0x2A1F03E0u, /* MOV W0, WZR */
 };
 
 #define INSN_B         0x14000000u
@@ -146,6 +174,14 @@ int fskip_build(const uint8_t *fs_kip, size_t len, const fskip_fs_t *fs, const f
     }
     if ((rd32(fs_text + SITE_CRT0_BSS) & INSN_BL_MASK) != INSN_BL)
         return FSKIP_ERR_SITES;
+    const uint32_t gc_random = SITE_GC_RANDOM + fs->shift;
+    if (gc_random + sizeof(GC_RANDOM) > fs_text_size)
+        return FSKIP_ERR_SITES;
+    for (size_t i = 0; i < sizeof(GC_RANDOM) / sizeof(GC_RANDOM[0]); i++) {
+        const uint32_t mask = i == GC_RANDOM_CALL ? INSN_BL_MASK : 0xFFFFFFFFu;
+        if ((rd32(fs_text + gc_random + 4 * i) & mask) != GC_RANDOM[i])
+            return FSKIP_ERR_SITES;
+    }
 
     /* Header: FS's, with .text grown by the hook host and the rest moved up.
      * Uncompressed, as fusee leaves the segments it patches. */
@@ -172,6 +208,8 @@ int fskip_build(const uint8_t *fs_kip, size_t len, const fskip_fs_t *fs, const f
     wr32(fs_text + SITE_PRESENCE + fs->shift, branch(INSN_B, base + SITE_PRESENCE + fs->shift, p->presence));
     wr32(fs_text + SITE_INITDATA + fs->shift, INSN_MOV_W0_0);
     wr32(fs_text + SITE_CARD_CERT + fs->shift, INSN_MOV_W0_0);
+    for (size_t i = 0; i < sizeof(GC_RANDOM_FILL) / sizeof(GC_RANDOM_FILL[0]); i++)
+        wr32(fs_text + gc_random + 4 * (GC_RANDOM_CALL + i), GC_RANDOM_FILL[i]);
 
     *out_len = size;
     return 0;
