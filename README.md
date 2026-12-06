@@ -9,14 +9,6 @@ CardLoader lets the Nintendo Switch load XCI game images from the SD card.
 Target: FS 23.5.0 (FAT32 and exFAT builds) on Atmosphère 1.12.2, with stock Atmosphère: no kernel or package3
 changes.
 
-## How it hooks FS
-
-fusee loads every KIP in `sdmc:/atmosphere/kips/`, and a KIP with FS's program id replaces the console's FS.
-CardLoader's FS KIP is the console's own FS with the hook host (`device/hookhost`) in front of it, the same layout
-fusee uses to put emummc inside FS. The hook host enters first, sets its own memory permissions, then runs FS; FS's
-crt0 and the game card hook sites branch into it (`core/fskip.h` has the details). The KIP is built from the
-installed firmware's package2 and never distributed.
-
 ## Host build and tests
 
 Requires a C11 compiler and Python 3.
