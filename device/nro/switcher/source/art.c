@@ -59,8 +59,9 @@ static bool write_file(const char *path, const void *data, size_t size)
 
 /* The image's parts as one block device (512-byte sectors). */
 typedef struct {
-    FILE *f[2];
-    u64 size[2];
+    FILE *f[XCI_MAX_PARTS];
+    u64 end[XCI_MAX_PARTS]; /* image offset where part i ends */
+    unsigned n;
 } parts_t;
 
 static int parts_read(void *ctx, void *buf, uint64_t sector, uint32_t count)
@@ -68,19 +69,19 @@ static int parts_read(void *ctx, void *buf, uint64_t sector, uint32_t count)
     parts_t *p = ctx;
     u64 off = sector * GC_SECTOR_SIZE, n = (u64)count * GC_SECTOR_SIZE;
     u8 *b = buf;
+    unsigned i = 0;
     while (n > 0) {
-        if (off >= p->size[0] + p->size[1]) { /* the rounded-up last sector */
+        if (off >= p->end[p->n - 1]) { /* the rounded-up last sector */
             memset(b, 0, (size_t)n);
             break;
         }
-        const int i = off >= p->size[0];
-        const u64 at = i ? off - p->size[0] : off;
-        if (!p->f[i] || at >= p->size[i])
-            return -1;
-        u64 take = p->size[i] - at;
+        while (off >= p->end[i])
+            i++;
+        const u64 start = i ? p->end[i - 1] : 0;
+        u64 take = p->end[i] - off;
         if (take > n)
             take = n;
-        if (fseeko(p->f[i], (off_t)at, SEEK_SET) != 0)
+        if (fseeko(p->f[i], (off_t)(off - start), SEEK_SET) != 0)
             return -1;
         if (fread(b, 1, (size_t)take, p->f[i]) != take)
             return -1;
@@ -112,20 +113,25 @@ static FILE *open_part(const char *library, const char *name, const char *ext, u
 int art_extract(keys_t *keys, const char *library, const XciImageEntry *e, const char *base)
 {
     const size_t len = strnlen(e->name, sizeof(e->name));
-    parts_t p = { { NULL, NULL }, { 0, 0 } };
+    parts_t p = { 0 };
+    u64 size, total = 0;
     if (len > 4 && memcmp(e->name + len - 4, ".xci", 4) == 0) {
-        p.f[0] = open_part(library, e->name, "", &p.size[0]);
+        if ((p.f[0] = open_part(library, e->name, "", &size)) != NULL)
+            p.end[p.n++] = total = size;
     } else {
-        p.f[0] = open_part(library, e->name, ".xc0", &p.size[0]);
-        if (e->parts > 1)
-            p.f[1] = open_part(library, e->name, ".xc1", &p.size[1]);
+        for (unsigned i = 0; i < e->parts && i < XCI_MAX_PARTS; i++) {
+            const char ext[] = { '.', 'x', 'c', (char)('0' + i), 0 };
+            if ((p.f[i] = open_part(library, e->name, ext, &size)) == NULL)
+                break;
+            total += size;
+            p.end[p.n++] = total;
+        }
     }
     int rc = GC_NCA_ERR_IO;
     u8 *icon = malloc(ICON_MAX);
     gc_control_t *c = malloc(sizeof(*c));
-    if (p.f[0] && (e->parts < 2 || p.f[1]) && icon && c) {
+    if (p.n > 0 && icon && c) {
         gc_bdev_t dev = { parts_read, &p };
-        const u64 total = p.size[0] + p.size[1];
         gc_run_t run = { 0, (total + GC_SECTOR_SIZE - 1) / GC_SECTOR_SIZE };
         gc_image_t img;
         gc_xci_t x;
@@ -134,9 +140,8 @@ int art_extract(keys_t *keys, const char *library, const XciImageEntry *e, const
         else
             rc = GC_NCA_ERR_FORMAT;
     }
-    for (int i = 0; i < 2; i++)
-        if (p.f[i])
-            fclose(p.f[i]);
+    for (unsigned i = 0; i < p.n; i++)
+        fclose(p.f[i]);
 
     if (rc == 0) {
         mkdir("sdmc:/switch/CardLoader", 0777);

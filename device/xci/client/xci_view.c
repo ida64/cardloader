@@ -23,6 +23,7 @@ const char *xci_error_name(uint32_t rc)
     case XciError_GameCardInUse: return "GameCardInUse";
     case XciError_ListFailed:    return "ListFailed";
     case XciError_NotAnImage:    return "NotAnImage";
+    case XciError_Incomplete:    return "Incomplete";
     default:                     return NULL;
     }
 }
@@ -39,6 +40,7 @@ const char *xci_error_hint(uint32_t rc)
     case XciError_GameCardInUse: return "close the game card title first";
     case XciError_ListFailed:    return "library directory unreadable";
     case XciError_NotAnImage:    return "file has no XCI card header";
+    case XciError_Incomplete:    return "shorter than its header says: a split part or the end is missing";
     default:                     return NULL;
     }
 }
@@ -164,8 +166,10 @@ void xci_entry_location(const char *library, const XciImageEntry *e, char *out, 
     const int len = (int)name_len(e);
     if (len > 4 && memcmp(e->name + len - 4, ".xci", 4) == 0)
         snprintf(out, n, "%s%.*s", library, len, e->name);
-    else if (e->parts > 1)
+    else if (e->parts == 2)
         snprintf(out, n, "%s%.*s.xc0 + .xc1", library, len, e->name);
+    else if (e->parts > 2)
+        snprintf(out, n, "%s%.*s.xc0 to .xc%u", library, len, e->name, (unsigned)e->parts - 1);
     else
         snprintf(out, n, "%s%.*s.xc0", library, len, e->name);
 }

@@ -425,8 +425,8 @@ static void draw(void)
     if (g_count == 0) {
         gfx_text(&g_gfx, FONT_TITLE, g_loaded ? "No games" : "Loading\xE2\x80\xA6", MARGIN, TITLE_Y, INK, ALIGN_LEFT, 0);
         if (g_loaded) {
-            char where[XCI_PATH_MAX + 64];
-            snprintf(where, sizeof(where), "Put .xci or .xc0 + .xc1 files in %s and press \xE2\x80\x9CRefresh\xE2\x80\x9D", g_library);
+            char where[XCI_PATH_MAX + 96];
+            snprintf(where, sizeof(where), "Put .xci or split .xc0, .xc1, ... files in %s and press \xE2\x80\x9CRefresh\xE2\x80\x9D", g_library);
             gfx_text(&g_gfx, FONT_SUB, where, MARGIN, SUB_Y, MUTED, ALIGN_LEFT, GFX_W - 2 * MARGIN);
         }
         if (g_note[0])

@@ -35,7 +35,7 @@ typedef struct {
     int open;
 } memfile_t;
 
-static memfile_t g_files[8];
+static memfile_t g_files[16];
 static int g_nfiles;
 static volatile int g_slow_us;     /* delay per read, to keep a transfer in flight */
 static volatile int g_reads;
@@ -55,6 +55,7 @@ static uint8_t *make_image(uint64_t size, uint8_t tag)
     memset(d + 0x100, 0, 0x100);
     memcpy(d + 0x100, "HEAD", 4);
     d[0x10D] = tag;
+    gc_wr32(d + 0x118, (uint32_t)(size / 0x200 - 1)); /* ValidDataEndAddress: the image is complete */
     return d;
 }
 
@@ -393,6 +394,42 @@ int main(void)
     run_swap();
     chk("back on alpha", g_w->total == 0x40000 && g_asic.l3.xci_header[0x10D] == 0xA1 &&
                          fs_read_pages(0x20, 0x20, buf2) == 0 && pages_are(buf2, 0x20, 0x20, 0xA1));
+
+    // Splits past .xc1, and images that lost data.
+    uint8_t *delta = make_image(0x28000, 0xE5); /* parts end at 0x10000, 0x18000, 0x28000 */
+    add_file("delta.xc2", delta + 0x18000, 0x10000);
+    add_file("delta.xc0", delta, 0x10000);
+    add_file("delta.xc1", delta + 0x10000, 0x8000);
+    uint8_t *gap = make_image(0x18000, 0xF6);
+    add_file("gap.xc0", gap, 0x8000);
+    add_file("gap.xc2", gap + 0x10000, 0x8000); /* gap.xc1 missing */
+    uint8_t *cut = make_image(0x20000, 0x97);
+    add_file("cut.xci", cut, 0x1F000); /* the copy stopped early */
+    xci_catalog_scan(&g_fs, DIR, &cat);
+    int di = -1;
+    for (uint32_t i = 0; i < cat.count; i++)
+        if (strcmp(cat.entries[i].name, "delta") == 0)
+            di = (int)i;
+    chk("scan: three-part split is one entry with all parts",
+        di >= 0 && cat.entries[di].parts == 3 && cat.entries[di].size == 0x28000);
+    chk("resolve .xc2 to its split", xci_resolve(DIR, "delta.xc2", &ref) == 0 && ref.split &&
+                                     strcmp(ref.path, DIR "delta") == 0);
+    chk("select a three-part split by its .xc2", ipc_select("delta.xc2") == 0);
+    run_swap();
+    chk("window total is all three parts", g_w->total == 0x28000);
+    chk("read delta across both part boundaries", fs_read_pages(0x70, 0x60, buf) == 0 &&
+                                                  pages_are(buf, 0x70, 0x60, 0xE5));
+    chk("read delta's last page", fs_read_pages(0x13F, 1, buf2) == 0 && pages_are(buf2, 0x13F, 1, 0xE5));
+    xci_server_current(&g_srv, &cur);
+    chk("current reports three parts", cur.parts == 3 && cur.size == 0x28000);
+    req0 = g_w->swap_req;
+    chk("split with a missing middle part is incomplete", ipc_select("gap") == XciError_Incomplete);
+    chk("cut-off .xci is incomplete", ipc_select("cut.xci") == XciError_Incomplete);
+    chk("incomplete selects start no swap", g_w->swap_req == req0);
+    open_files = 0;
+    for (int i = 0; i < g_nfiles; i++)
+        open_files += g_files[i].open;
+    chk("incomplete selects closed their parts", open_files == 3);
 
     g_stop = 1;
     pthread_join(sys, NULL);

@@ -2,9 +2,10 @@
  * sysmodule, the switcher NRO and the host tests).
  *
  * Command 0 is the FS hook's GetWindow and is unchanged. Image names are
- * "name.xci" for a single file, "name" for a split name.xc0 (+ name.xc1)
- * pair. Paths are "sdmc:/..." or relative to the library directory. The slot
- * is empty at boot; nothing is inserted until a client selects an image.
+ * "name.xci" for a single file, "name" for a split name.xc0, name.xc1, ...
+ * (up to XCI_MAX_PARTS). Paths are "sdmc:/..." or relative to the library
+ * directory. The slot is empty at boot; nothing is inserted until a client
+ * selects an image.
  */
 #ifndef XCI_IPC_H
 #define XCI_IPC_H
@@ -15,6 +16,7 @@
 #define XCI_NAME_MAX     0x80  /* image name incl. NUL */
 #define XCI_PATH_MAX     0x300 /* path incl. NUL */
 #define XCI_MAX_IMAGES   64    /* entries one directory scan keeps */
+#define XCI_MAX_PARTS    10    /* split parts .xc0 .. .xc9 */
 
 enum {
     XciCmd_GetWindow          = 0, /* out copy handle: the shared window (FS hook) */
@@ -31,7 +33,7 @@ enum {
 typedef struct {
     char name[XCI_NAME_MAX];
     uint64_t size;   /* bytes, all parts */
-    uint32_t parts;  /* 1 (.xci or .xc0 alone) or 2 (.xc0 + .xc1) */
+    uint32_t parts;  /* 1 (.xci), else the number of .xcN files found */
     uint32_t flags;  /* XCI_IMAGE_FLAG_* */
 } XciImageEntry;
 
@@ -57,6 +59,7 @@ enum {
     XciError_GameCardInUse = 5, /* an application launched from the game card is running */
     XciError_ListFailed    = 6, /* library directory unreadable */
     XciError_NotAnImage    = 7, /* no XCI card header ("HEAD" at 0x100) */
+    XciError_Incomplete    = 8, /* shorter than its header's valid data: a split part or the tail is missing */
 };
 
 #endif /* XCI_IPC_H */

@@ -40,7 +40,7 @@ namespace ams::xci {
         constexpr size_t PageSize    = HH_WINDOW_PAGE_SIZE;
         constexpr int    MaxLogLines = 1000;
         constexpr u32    LogPeriodMs = 250;
-        constexpr size_t MaxOpenFiles = 8; /* current + staged parts, a probe */
+        constexpr size_t MaxOpenFiles = 2 * XCI_MAX_PARTS + 1; /* current + staged parts, a probe */
 
         /* The heap and alias regions are placed at random and reject shared
          * mappings, so step down until one address is accepted. */
@@ -210,6 +210,7 @@ namespace ams::xci {
                 case XciError_Busy:          R_THROW(xci::ResultBusy());
                 case XciError_GameCardInUse: R_THROW(xci::ResultGameCardInUse());
                 case XciError_ListFailed:    R_THROW(xci::ResultListFailed());
+                case XciError_Incomplete:    R_THROW(xci::ResultIncomplete());
                 default:                     R_THROW(xci::ResultNotAnImage());
             }
         }

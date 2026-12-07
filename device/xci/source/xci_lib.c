@@ -26,6 +26,16 @@ static bool join(char *dst, size_t cap, const char *a, const char *b)
     return true;
 }
 
+/* Part index of a split part name ("name.xc0" .. "name.xc9"), or -1. */
+static int part_index(const char *s)
+{
+    size_t n = strlen(s);
+    if (n < 4 || memcmp(s + n - 4, ".xc", 3) != 0 || s[n - 1] < '0' || s[n - 1] > '9')
+        return -1;
+    int i = s[n - 1] - '0';
+    return i < XCI_MAX_PARTS ? i : -1;
+}
+
 int xci_resolve(const char *dir, const char *in, xci_ref_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -45,8 +55,8 @@ int xci_resolve(const char *dir, const char *in, xci_ref_t *out)
     if (ends_with(out->path, ".xci")) {
         out->split = false;
     } else {
-        /* Split pair: "name", "name.xc0" or "name.xc1" all mean name.xc0+.xc1. */
-        if (ends_with(out->path, ".xc0") || ends_with(out->path, ".xc1"))
+        /* Split: "name" or any "name.xcN" means name.xc0, name.xc1, ... */
+        if (part_index(out->path) >= 0)
             out->path[strlen(out->path) - 4] = 0;
         out->split = true;
     }
@@ -95,14 +105,14 @@ static void scan_add(void *cookie, const char *file, uint64_t size)
             it->e.parts = 1;
             it->has0 = true;
         }
-    } else if (ends_with(file, ".xc0") || ends_with(file, ".xc1")) {
+    } else if (part_index(file) >= 0) {
         memcpy(base, file, n - 4);
         base[n - 4] = 0;
         scan_item_t *it = scan_find(sc, base);
         if (it) {
             it->e.size += size;
             it->e.parts++;
-            if (file[n - 1] == '0')
+            if (part_index(file) == 0)
                 it->has0 = true;
         }
     }
@@ -137,40 +147,57 @@ int xci_image_open(const xci_fs_t *fs, const xci_ref_t *ref, xci_image_t *img)
     memcpy(img->name, name, strlen(name) + 1);
 
     char path[XCI_PATH_MAX + 4];
-    uint64_t size1 = 0;
+    uint64_t size;
     if (!ref->split) {
-        if (fs->open(fs->ctx, ref->path, &img->part0, &img->size0) != 0)
+        if (fs->open(fs->ctx, ref->path, &img->part[0], &size) != 0)
             return XciError_OpenFailed;
+        img->total = img->part_end[0] = size;
+        img->parts = 1;
     } else {
-        join(path, sizeof(path), ref->path, ".xc0");
-        if (fs->open(fs->ctx, path, &img->part0, &img->size0) != 0)
+        /* .xc0, .xc1, ... up to the first one missing; the header below
+         * decides whether they are all there. */
+        for (uint32_t i = 0; i < XCI_MAX_PARTS; i++) {
+            const char ext[] = { '.', 'x', 'c', (char)('0' + i), 0 };
+            join(path, sizeof(path), ref->path, ext);
+            if (fs->open(fs->ctx, path, &img->part[i], &size) != 0)
+                break;
+            img->total += size;
+            img->part_end[i] = img->total;
+            img->parts++;
+        }
+        if (img->parts == 0)
             return XciError_OpenFailed;
-        join(path, sizeof(path), ref->path, ".xc1");
-        if (fs->open(fs->ctx, path, &img->part1, &size1) != 0)
-            img->part1 = NULL;
     }
-    img->total = img->size0 + size1;
     img->open = true;
 
     /* Card header: "HEAD" at 0x100, or at 0x1100 behind a CardKeyArea. */
-    uint8_t hdr[0x104];
-    bool ok = (xci_image_read(fs, img, 0, hdr, sizeof(hdr)) == 0 &&
-               memcmp(hdr + 0x100, "HEAD", 4) == 0) ||
-              (xci_image_read(fs, img, 0x1000, hdr, sizeof(hdr)) == 0 &&
-               memcmp(hdr + 0x100, "HEAD", 4) == 0);
+    uint8_t hdr[0x11C];
+    uint64_t base = 0;
+    bool ok = xci_image_read(fs, img, 0, hdr, sizeof(hdr)) == 0 && memcmp(hdr + 0x100, "HEAD", 4) == 0;
+    if (!ok) {
+        base = 0x1000;
+        ok = xci_image_read(fs, img, base, hdr, sizeof(hdr)) == 0 && memcmp(hdr + 0x100, "HEAD", 4) == 0;
+    }
     if (!ok) {
         xci_image_close(fs, img);
         return XciError_NotAnImage;
+    }
+    /* ValidDataEndAddress: the last 0x200-byte page holding data. A trimmed
+     * image ends right after it; anything shorter lost a part or its tail,
+     * and FS would fail reading the game. */
+    const uint64_t valid_end = (uint64_t)hdr[0x118] | (uint64_t)hdr[0x119] << 8 |
+                               (uint64_t)hdr[0x11A] << 16 | (uint64_t)hdr[0x11B] << 24;
+    if (img->total < base + (valid_end + 1) * 0x200) {
+        xci_image_close(fs, img);
+        return XciError_Incomplete;
     }
     return 0;
 }
 
 void xci_image_close(const xci_fs_t *fs, xci_image_t *img)
 {
-    if (img->part0)
-        fs->close(fs->ctx, img->part0);
-    if (img->part1)
-        fs->close(fs->ctx, img->part1);
+    for (uint32_t i = 0; i < img->parts; i++)
+        fs->close(fs->ctx, img->part[i]);
     memset(img, 0, sizeof(*img));
 }
 
@@ -179,23 +206,21 @@ int xci_image_read(const xci_fs_t *fs, const xci_image_t *img, uint64_t off, voi
     if (!img->open || off > img->total || n > img->total - off)
         return -1;
     uint8_t *dst = (uint8_t *)buf;
-    if (off < img->size0) {
-        size_t first = n;
-        if (first > img->size0 - off)
-            first = (size_t)(img->size0 - off);
-        int rc = fs->read(fs->ctx, img->part0, off, dst, first);
+    for (uint32_t i = 0; i < img->parts && n > 0; i++) {
+        if (off >= img->part_end[i])
+            continue;
+        const uint64_t start = i ? img->part_end[i - 1] : 0;
+        size_t take = n;
+        if (take > img->part_end[i] - off)
+            take = (size_t)(img->part_end[i] - off);
+        int rc = fs->read(fs->ctx, img->part[i], off - start, dst, take);
         if (rc != 0)
             return rc;
-        dst += first;
-        off += first;
-        n -= first;
+        dst += take;
+        off += take;
+        n -= take;
     }
-    if (n > 0) {
-        if (!img->part1)
-            return -1;
-        return fs->read(fs->ctx, img->part1, off - img->size0, dst, n);
-    }
-    return 0;
+    return n ? -1 : 0;
 }
 
 void xci_server_init(xci_server_t *s, const xci_fs_t *fs, const char *dir)
@@ -322,6 +347,6 @@ void xci_server_current(const xci_server_t *s, XciImageEntry *out)
         return;
     memcpy(out->name, t->name, sizeof(out->name));
     out->size = t->total;
-    out->parts = t->part1 ? 2 : 1;
+    out->parts = t->parts;
     out->flags = XCI_IMAGE_FLAG_CURRENT;
 }

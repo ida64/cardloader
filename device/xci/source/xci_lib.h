@@ -39,8 +39,10 @@ typedef struct {
 typedef struct {
     xci_ref_t ref;
     char name[XCI_NAME_MAX]; /* catalog name: last component of ref.path */
-    void *part0, *part1;     /* part1 only for split images that have one */
-    uint64_t size0, total;
+    void *part[XCI_MAX_PARTS];          /* .xci, or .xc0, .xc1, ... */
+    uint64_t part_end[XCI_MAX_PARTS];   /* image offset where part i ends */
+    uint32_t parts;
+    uint64_t total;
     bool open;
 } xci_image_t;
 

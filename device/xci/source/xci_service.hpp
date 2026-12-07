@@ -26,6 +26,7 @@ namespace ams::xci {
     R_DEFINE_ERROR_RESULT(GameCardInUse, 5);
     R_DEFINE_ERROR_RESULT(ListFailed,    6);
     R_DEFINE_ERROR_RESULT(NotAnImage,    7);
+    R_DEFINE_ERROR_RESULT(Incomplete,    8);
 
     extern os::NativeHandle g_shmem_handle;
     extern std::atomic<u32> g_window_requests; /* GetWindow calls served: the FS hook reached us */

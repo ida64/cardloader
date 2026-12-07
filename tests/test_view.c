@@ -56,7 +56,7 @@ int main(void)
         { XciError_InvalidIndex, "InvalidIndex" }, { XciError_InvalidPath, "InvalidPath" },
         { XciError_OpenFailed, "OpenFailed" }, { XciError_Busy, "Busy" },
         { XciError_GameCardInUse, "GameCardInUse" }, { XciError_ListFailed, "ListFailed" },
-        { XciError_NotAnImage, "NotAnImage" },
+        { XciError_NotAnImage, "NotAnImage" }, { XciError_Incomplete, "Incomplete" },
     };
     int names_ok = 1;
     for (size_t i = 0; i < sizeof(errs) / sizeof(errs[0]); i++) {
@@ -191,6 +191,9 @@ int main(void)
     chk("lone .xc0 subtitle", strcmp(buf, "sdmc:/switch/CardLoader/alone.xc0, 16.0 MiB") == 0);
     xci_entry_subtitle(lib, &cat.entries[3], buf, sizeof(buf));
     chk("xci subtitle", strcmp(buf, "sdmc:/switch/CardLoader/zelda.xci, 1.00 GiB") == 0);
+    XciImageEntry big = { "huge", 0x700000000ull, 4, 0 };
+    xci_entry_subtitle(lib, &big, buf, sizeof(buf));
+    chk("four-part subtitle names the range", strcmp(buf, "sdmc:/switch/CardLoader/huge.xc0 to .xc3, 28.00 GiB") == 0);
 
     // Carousel: 4 whole tiles on screen.
     chk("fewer images than slots never scroll", xci_carousel_first(3, 2, 4, 0.0f) == 0.0f);
