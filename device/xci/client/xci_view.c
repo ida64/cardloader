@@ -163,6 +163,11 @@ void xci_entry_title(const XciImageEntry *e, char *out, size_t n)
 
 void xci_entry_location(const char *library, const XciImageEntry *e, char *out, size_t n)
 {
+    char drive[XCI_VOLUME_MAX + sizeof(XCI_DRIVE_LIBRARY)];
+    if (e->volume[0]) {
+        snprintf(drive, sizeof(drive), "%.*s:%s", XCI_VOLUME_MAX - 1, e->volume, XCI_DRIVE_LIBRARY);
+        library = drive;
+    }
     const int len = (int)name_len(e);
     if (len > 4 && memcmp(e->name + len - 4, ".xci", 4) == 0)
         snprintf(out, n, "%s%.*s", library, len, e->name);

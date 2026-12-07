@@ -3,9 +3,10 @@
  *
  * Command 0 is the FS hook's GetWindow and is unchanged. Image names are
  * "name.xci" for a single file, "name" for a split name.xc0, name.xc1, ...
- * (up to XCI_MAX_PARTS). Paths are "sdmc:/..." or relative to the library
- * directory. The slot is empty at boot; nothing is inserted until a client
- * selects an image.
+ * (up to XCI_MAX_PARTS). Images come from the SD library directory and from
+ * XCI_DRIVE_LIBRARY on each USB drive; an entry's volume says which. Paths
+ * are "sdmc:/...", "<volume>:/..." or relative to the library directory. The
+ * slot is empty at boot; nothing is inserted until a client selects an image.
  */
 #ifndef XCI_IPC_H
 #define XCI_IPC_H
@@ -17,6 +18,9 @@
 #define XCI_PATH_MAX     0x300 /* path incl. NUL */
 #define XCI_MAX_IMAGES   64    /* entries one directory scan keeps */
 #define XCI_MAX_PARTS    10    /* split parts .xc0 .. .xc9 */
+#define XCI_VOLUME_MAX   16    /* drive mount name incl. NUL ("ums0") */
+#define XCI_MAX_DRIVES   4     /* USB drives listed at once */
+#define XCI_DRIVE_LIBRARY "/xci/" /* the library directory on every drive */
 
 enum {
     XciCmd_GetWindow          = 0, /* out copy handle: the shared window (FS hook) */
@@ -35,6 +39,7 @@ typedef struct {
     uint64_t size;   /* bytes, all parts */
     uint32_t parts;  /* 1 (.xci), else the number of .xcN files found */
     uint32_t flags;  /* XCI_IMAGE_FLAG_* */
+    char volume[XCI_VOLUME_MAX]; /* "" for the SD library, else the drive ("ums0") */
 } XciImageEntry;
 
 typedef struct {

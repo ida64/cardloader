@@ -112,6 +112,10 @@ static FILE *open_part(const char *library, const char *name, const char *ext, u
 
 int art_extract(keys_t *keys, const char *library, const XciImageEntry *e, const char *base)
 {
+    /* Drive images: the sysmodule holds the USB interface, this app cannot
+     * read them. */
+    if (e->volume[0])
+        return GC_NCA_ERR_IO;
     const size_t len = strnlen(e->name, sizeof(e->name));
     parts_t p = { 0 };
     u64 size, total = 0;

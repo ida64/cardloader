@@ -2,6 +2,7 @@
 #include "xci_service.hpp"
 #include "hh_window.h"
 #include "xci_lib.h"
+#include "xci_usb.hpp"
 extern "C" {
 #include "fskip.h"
 }
@@ -23,7 +24,7 @@ static_assert(offsetof(hh_window_t, swap_done) == 0x20738);
 static_assert(offsetof(hh_window_t, mount_code) == 0x2073C);
 static_assert(sizeof(hh_window_t) == 0x20740);
 static_assert(sizeof(hh_window_t) <= HH_WINDOW_SIZE);
-static_assert(sizeof(XciImageEntry) == 0x90);
+static_assert(sizeof(XciImageEntry) == 0xA0);
 static_assert(sizeof(XciStatus) == 0x20);
 
 namespace ams::xci {
@@ -127,7 +128,14 @@ namespace ams::xci {
             fs::CloseFile(f);
         }
 
+        bool IsSdFile(const void *file) {
+            return file >= static_cast<const void *>(g_files) && file < static_cast<const void *>(g_files + MaxOpenFiles);
+        }
+
         int FsOpen(void *, const char *path, void **file, uint64_t *size) {
+            if (usb::IsDrivePath(path)) {
+                return usb::Open(path, file, size);
+            }
             size_t slot = 0;
             while (slot < MaxOpenFiles && g_file_used[slot]) {
                 slot++;
@@ -151,12 +159,19 @@ namespace ams::xci {
         }
 
         void FsClose(void *, void *file) {
+            if (!IsSdFile(file)) {
+                usb::Close(file);
+                return;
+            }
             fs::FileHandle *f = static_cast<fs::FileHandle *>(file);
             fs::CloseFile(*f);
             g_file_used[f - g_files] = false;
         }
 
         int FsRead(void *, void *file, uint64_t off, void *buf, size_t n) {
+            if (!IsSdFile(file)) {
+                return usb::Read(file, off, buf, n);
+            }
             const fs::FileHandle f = *static_cast<fs::FileHandle *>(file);
             u8 *dst = static_cast<u8 *>(buf);
             while (n > 0) {
@@ -175,6 +190,9 @@ namespace ams::xci {
         }
 
         int FsList(void *, const char *dir, void (*add)(void *, const char *, uint64_t), void *cookie) {
+            if (usb::IsDrivePath(dir)) {
+                return usb::List(dir, add, cookie);
+            }
             /* fs wants the directory without the trailing slash, except the root. */
             char path[XCI_PATH_MAX];
             util::Strlcpy(path, dir, sizeof(path));
@@ -199,7 +217,11 @@ namespace ams::xci {
             return 0;
         }
 
-        constinit const xci_fs_t g_fs = { FsOpen, FsClose, FsRead, FsList, nullptr };
+        uint32_t FsDrives(void *, char (*names)[XCI_VOLUME_MAX], uint32_t max) {
+            return usb::Drives(names, max);
+        }
+
+        constinit const xci_fs_t g_fs = { FsOpen, FsClose, FsRead, FsList, FsDrives, nullptr };
 
         Result ToResult(int code) {
             switch (code) {
@@ -450,6 +472,19 @@ namespace ams::xci {
             return xci_server_select_index(std::addressof(g_srv), g_window, index);
         }
 
+        /* The USB watcher, library lock held: a drive left. */
+        bool OnDriveRemoved(const char *volume) {
+            const u32 req = g_window->swap_req;
+            const int rc = xci_server_eject_volume(std::addressof(g_srv), g_window, volume);
+            if (rc == XciError_Busy) {
+                return false;
+            }
+            if (g_window->swap_req != req) {
+                Log("usb: %s held the card's image: card ejected (gen=%u)\n", volume, g_window->swap_req);
+            }
+            return true;
+        }
+
     }
 
     Result ListImages(u32 *out_total, XciImageEntry *out, size_t count) {
@@ -525,6 +560,7 @@ namespace ams {
         std::memset(xci::g_window, 0, xci::WindowSize);
 
         xci::LoadXci();
+        xci::usb::Initialize(std::addressof(xci::g_lock), xci::OnDriveRemoved, xci::Log);
         xci::StartKipGuard();
 
         R_ABORT_UNLESS(os::CreateThread(std::addressof(xci::g_reader), xci::ReaderThread, nullptr, xci::g_reader_stack, sizeof(xci::g_reader_stack), 12, -2));

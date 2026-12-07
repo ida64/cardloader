@@ -64,13 +64,16 @@ static void add_file(const char *name, uint8_t *data, uint64_t size)
     g_files[g_nfiles++] = (memfile_t){ name, data, size, 0 };
 }
 
+/* Names with a ':' are absolute (files on a drive, "ums0:/xci/x.xci"); the
+ * rest live in DIR. */
 static memfile_t *find(const char *path)
 {
-    if (strncmp(path, DIR, strlen(DIR)) != 0)
-        return NULL;
-    for (int i = 0; i < g_nfiles; i++)
-        if (strcmp(g_files[i].name, path + strlen(DIR)) == 0)
+    const bool in_dir = strncmp(path, DIR, strlen(DIR)) == 0;
+    for (int i = 0; i < g_nfiles; i++) {
+        const bool abs = strchr(g_files[i].name, ':') != NULL;
+        if (abs ? strcmp(g_files[i].name, path) == 0 : in_dir && strcmp(g_files[i].name, path + strlen(DIR)) == 0)
             return &g_files[i];
+    }
     return NULL;
 }
 
@@ -108,14 +111,34 @@ static int mem_read(void *ctx, void *file, uint64_t off, void *buf, size_t n)
 static int mem_list(void *ctx, const char *dir, void (*add)(void *, const char *, uint64_t), void *cookie)
 {
     (void)ctx;
-    if (strcmp(dir, DIR) != 0)
-        return -1;
-    for (int i = g_nfiles - 1; i >= 0; i--) /* unsorted on purpose */
-        add(cookie, g_files[i].name, g_files[i].size);
-    return 0;
+    const size_t n = strlen(dir);
+    int listed = strcmp(dir, DIR) == 0;
+    for (int i = g_nfiles - 1; i >= 0; i--) { /* unsorted on purpose */
+        const char *name = g_files[i].name;
+        if (strchr(name, ':') == NULL) {
+            if (strcmp(dir, DIR) == 0)
+                add(cookie, name, g_files[i].size);
+        } else if (strncmp(name, dir, n) == 0) {
+            add(cookie, name + n, g_files[i].size);
+            listed = 1;
+        }
+    }
+    return listed ? 0 : -1; /* no such directory */
 }
 
-static const xci_fs_t g_fs = { mem_open, mem_close, mem_read, mem_list, NULL };
+static const char *g_drives[XCI_MAX_DRIVES];
+static int g_ndrives;
+
+static uint32_t mem_drives(void *ctx, char (*names)[XCI_VOLUME_MAX], uint32_t max)
+{
+    (void)ctx;
+    uint32_t n = 0;
+    for (; n < (uint32_t)g_ndrives && n < max; n++)
+        snprintf(names[n], XCI_VOLUME_MAX, "%s", g_drives[n]);
+    return n;
+}
+
+static const xci_fs_t g_fs = { mem_open, mem_close, mem_read, mem_list, mem_drives, NULL };
 
 static hh_window_t *g_w;
 static xci_server_t g_srv;
@@ -447,6 +470,65 @@ int main(void)
                                               g_w->swap_done == g_w->swap_req);
     chk("ASIC holds gamma, not the image before it", g_asic.l3.xci_header[0x10D] == 0xC3 && g_w->total == 0x8000);
     chk("read gamma", fs_read_pages(0x10, 0x10, buf2) == 0 && pages_are(buf2, 0x10, 0x10, 0xC3));
+
+    // USB drives: their /xci/ joins the catalog, tagged with the volume.
+    uint8_t *omega = make_image(0x10000, 0xD7);
+    uint8_t *twin = make_image(0x10000, 0xD8); /* same name as the SD card's alpha */
+    add_file("ums0:/xci/omega.xci", omega, 0x10000);
+    add_file("ums0:/xci/alpha.xci", twin, 0x10000);
+    g_drives[0] = "ums0";
+    g_drives[1] = "ums1"; /* no /xci/ on it */
+    g_ndrives = 2;
+    chk("scan with drives", xci_catalog_scan(&g_fs, DIR, &cat) == 0);
+    int sd_alpha = -1, usb_alpha = -1, usb_omega = -1;
+    for (uint32_t i = 0; i < cat.count; i++) {
+        if (strcmp(cat.entries[i].name, "alpha.xci") == 0)
+            *(cat.entries[i].volume[0] ? &usb_alpha : &sd_alpha) = (int)i;
+        if (strcmp(cat.entries[i].name, "omega.xci") == 0 && strcmp(cat.entries[i].volume, "ums0") == 0)
+            usb_omega = (int)i;
+    }
+    chk("drive entries tagged ums0, SD's same-named image first",
+        sd_alpha >= 0 && usb_alpha == sd_alpha + 1 && strcmp(cat.entries[usb_alpha].volume, "ums0") == 0 &&
+            usb_omega > usb_alpha);
+    chk("select the drive's alpha by index", ipc_select_index((uint32_t)usb_alpha) == 0);
+    run_swap();
+    chk("ASIC holds the drive's alpha", g_swap.present && g_asic.l3.xci_header[0x10D] == 0xD8);
+    xci_server_current(&g_srv, &cur);
+    chk("current names its volume", strcmp(cur.name, "alpha.xci") == 0 && strcmp(cur.volume, "ums0") == 0);
+    xci_catalog_scan(&g_fs, DIR, &cat);
+    xci_server_mark_current(&g_srv, &cat);
+    chk("only the drive's alpha is marked current", cat.entries[usb_alpha].flags == XCI_IMAGE_FLAG_CURRENT &&
+                                                     cat.entries[sd_alpha].flags == 0);
+    chk("select a drive image by path", ipc_select("ums0:/xci/omega.xci") == 0);
+    run_swap();
+    chk("ASIC holds omega", g_asic.l3.xci_header[0x10D] == 0xD7 && fs_read_pages(0x20, 0x10, buf2) == 0 &&
+                                pages_are(buf2, 0x20, 0x10, 0xD7));
+
+    // The drive is pulled: the card comes out and its files are closed.
+    g_ndrives = 0;
+    pthread_mutex_lock(&g_srv_lock);
+    req0 = g_w->swap_req;
+    int rc = xci_server_eject_volume(&g_srv, g_w, "ums1");
+    chk("another drive leaving changes nothing", rc == 0 && g_w->swap_req == req0);
+    rc = xci_server_eject_volume(&g_srv, g_w, "ums0");
+    pthread_mutex_unlock(&g_srv_lock);
+    chk("eject starts a swap", rc == 0 && g_w->swap_req == req0 + 1);
+    run_swap();
+    chk("card out after the drive left", !g_swap.present && g_w->stage == HH_STAGE_SWAP_EMPTY && g_w->total == 0);
+    open_files = 0;
+    for (int i = 0; i < g_nfiles; i++)
+        open_files += g_files[i].open;
+    chk("drive files closed", open_files == 0);
+    xci_server_current(&g_srv, &cur);
+    chk("no current image", cur.name[0] == 0);
+    chk("SD images still select", ipc_select("gamma") == 0);
+    run_swap();
+    chk("gamma back in", g_swap.present && g_asic.l3.xci_header[0x10D] == 0xC3);
+    pthread_mutex_lock(&g_srv_lock);
+    req0 = g_w->swap_req;
+    rc = xci_server_eject_volume(&g_srv, g_w, "ums0");
+    pthread_mutex_unlock(&g_srv_lock);
+    chk("a drive leaving does not touch an SD image", rc == 0 && g_w->swap_req == req0);
 
     g_stop = 1;
     pthread_join(sys, NULL);

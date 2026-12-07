@@ -63,5 +63,9 @@ that comes first. The app also opens Setup by itself when the KIP does not match
 
 ## Usage
 
-Put images in `sdmc:/xci/`, either as `name.xci` or split as `name.xc0` + `name.xc1`. Open CardLoader (the app or the
-overlay) and select a game. The slot starts empty at boot. The sysmodule logs to `sdmc:/switch/CardLoader/xci.log`.
+Put images in `sdmc:/xci/`. Open CardLoader (the app or the overlay) and select a game. The slot starts empty at boot.
+The sysmodule logs to `sdmc:/switch/CardLoader/xci.log`.
+
+### USB drives
+
+Images can be placed in `/xci/` on a USB drive (FAT32 or exFAT, MBR or GPT, 512-byte sectors).

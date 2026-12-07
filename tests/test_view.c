@@ -34,7 +34,7 @@ static int list_dir(void *ctx, const char *dir, void (*add)(void *, const char *
     return 0;
 }
 
-static const xci_fs_t g_fs = { NULL, NULL, NULL, list_dir, NULL };
+static const xci_fs_t g_fs = { NULL, NULL, NULL, list_dir, NULL, NULL };
 
 static XciStatus status(uint32_t stage, uint32_t req, uint32_t done, int32_t mount)
 {
@@ -191,9 +191,12 @@ int main(void)
     chk("lone .xc0 subtitle", strcmp(buf, "sdmc:/switch/CardLoader/alone.xc0, 16.0 MiB") == 0);
     xci_entry_subtitle(lib, &cat.entries[3], buf, sizeof(buf));
     chk("xci subtitle", strcmp(buf, "sdmc:/switch/CardLoader/zelda.xci, 1.00 GiB") == 0);
-    XciImageEntry big = { "huge", 0x700000000ull, 4, 0 };
+    XciImageEntry big = { "huge", 0x700000000ull, 4, 0, "" };
     xci_entry_subtitle(lib, &big, buf, sizeof(buf));
     chk("four-part subtitle names the range", strcmp(buf, "sdmc:/switch/CardLoader/huge.xc0 to .xc3, 28.00 GiB") == 0);
+    XciImageEntry usb = { "metroid.xci", 0x100000000ull, 1, 0, "ums0" };
+    xci_entry_subtitle(lib, &usb, buf, sizeof(buf));
+    chk("drive image located on its drive", strcmp(buf, "ums0:/xci/metroid.xci, 4.00 GiB") == 0);
 
     // Carousel: 4 whole tiles on screen.
     chk("fewer images than slots never scroll", xci_carousel_first(3, 2, 4, 0.0f) == 0.0f);

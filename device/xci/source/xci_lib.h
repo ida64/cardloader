@@ -27,6 +27,9 @@ typedef struct {
     /* Calls add() for every regular file directly in dir. 0 on success. */
     int (*list)(void *ctx, const char *dir,
                 void (*add)(void *cookie, const char *name, uint64_t size), void *cookie);
+    /* Mount names of the USB drives ("ums0"), whose XCI_DRIVE_LIBRARY the
+     * catalog lists too. Returns how many; NULL: no drives. */
+    uint32_t (*drives)(void *ctx, char (*names)[XCI_VOLUME_MAX], uint32_t max);
     void *ctx;
 } xci_fs_t;
 
@@ -39,6 +42,7 @@ typedef struct {
 typedef struct {
     xci_ref_t ref;
     char name[XCI_NAME_MAX]; /* catalog name: last component of ref.path */
+    char volume[XCI_VOLUME_MAX]; /* drive mount name, "" on the SD card */
     void *part[XCI_MAX_PARTS];          /* .xci, or .xc0, .xc1, ... */
     uint64_t part_end[XCI_MAX_PARTS];   /* image offset where part i ends */
     uint32_t parts;
@@ -86,6 +90,11 @@ int xci_server_select(xci_server_t *s, hh_window_t *w, const char *name_or_path)
 
 /* Select by position in xci_catalog_scan(dir)'s order. */
 int xci_server_select_index(xci_server_t *s, hh_window_t *w, uint32_t index);
+
+/* The drive `volume` went away: if the card holds (or is swapping to) one of
+ * its images, swap to nothing so the card comes out. Busy while another swap
+ * runs; call again later. */
+int xci_server_eject_volume(xci_server_t *s, hh_window_t *w, const char *volume);
 
 /* Reader step: serves one pending page request and completes a swap the hook
  * acknowledged. Returns true if it did either. */

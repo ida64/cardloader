@@ -41,7 +41,9 @@ int xci_resolve(const char *dir, const char *in, xci_ref_t *out)
     memset(out, 0, sizeof(*out));
     if (!in || !in[0] || strstr(in, "..") || ends_with(in, "/"))
         return XciError_InvalidPath;
-    if (strncmp(in, "sdmc:/", 6) == 0) {
+    const char *colon = strstr(in, ":/");
+    if (colon && colon > in && !memchr(in, '/', (size_t)(colon - in))) {
+        /* Absolute: "sdmc:/..." or a drive's "ums0:/...". */
         if (strlen(in) + 1 > sizeof(out->path))
             return XciError_InvalidPath;
         memcpy(out->path, in, strlen(in) + 1);
@@ -118,21 +120,62 @@ static void scan_add(void *cookie, const char *file, uint64_t size)
     }
 }
 
-int xci_catalog_scan(const xci_fs_t *fs, const char *dir, xci_catalog_t *cat)
+/* Where an entry's files are: the SD library or <volume>:/xci/ on a drive. */
+static bool entry_path(const xci_server_t *s, const XciImageEntry *e, char *out, size_t cap)
+{
+    char dir[XCI_VOLUME_MAX + sizeof(XCI_DRIVE_LIBRARY)];
+    if (!e->volume[0])
+        return join(out, cap, s->dir, e->name);
+    return join(dir, sizeof(dir), e->volume, ":" XCI_DRIVE_LIBRARY) && join(out, cap, dir, e->name);
+}
+
+/* Appends dir's images, tagged with volume. A missing directory adds none. */
+static void scan_dir(const xci_fs_t *fs, const char *dir, const char *volume, xci_catalog_t *cat, int *rc)
 {
     static scan_t sc; /* 64 entries: keep it off small sysmodule stacks */
-    memset(cat, 0, sizeof(*cat));
     memset(&sc, 0, sizeof(sc));
-    if (fs->list(fs->ctx, dir, scan_add, &sc) != 0)
-        return XciError_ListFailed;
-    /* A lone .xc1 is not an image. */
-    for (uint32_t i = 0; i < sc.count; i++)
-        if (sc.items[i].has0)
-            cat->entries[cat->count++] = sc.items[i].e;
+    if (fs->list(fs->ctx, dir, scan_add, &sc) != 0) {
+        *rc = XciError_ListFailed;
+        return;
+    }
+    /* Parts without a .xc0 are not an image. */
+    for (uint32_t i = 0; i < sc.count && cat->count < XCI_MAX_IMAGES; i++) {
+        if (!sc.items[i].has0)
+            continue;
+        XciImageEntry *e = &cat->entries[cat->count++];
+        *e = sc.items[i].e;
+        memcpy(e->volume, volume, strlen(volume) + 1);
+    }
+}
+
+static int entry_cmp(const XciImageEntry *a, const XciImageEntry *b)
+{
+    int c = strcmp(a->name, b->name);
+    return c ? c : strcmp(a->volume, b->volume);
+}
+
+int xci_catalog_scan(const xci_fs_t *fs, const char *dir, xci_catalog_t *cat)
+{
+    memset(cat, 0, sizeof(*cat));
+    /* The SD library must be readable; drives without /xci/ just add nothing. */
+    int rc = 0;
+    scan_dir(fs, dir, "", cat, &rc);
+    if (rc != 0)
+        return rc;
+    if (fs->drives) {
+        static char names[XCI_MAX_DRIVES][XCI_VOLUME_MAX];
+        const uint32_t n = fs->drives(fs->ctx, names, XCI_MAX_DRIVES);
+        for (uint32_t i = 0; i < n; i++) {
+            char ddir[XCI_VOLUME_MAX + sizeof(XCI_DRIVE_LIBRARY)];
+            int drc = 0;
+            if (join(ddir, sizeof(ddir), names[i], ":" XCI_DRIVE_LIBRARY))
+                scan_dir(fs, ddir, names[i], cat, &drc);
+        }
+    }
     for (uint32_t i = 1; i < cat->count; i++) {
         XciImageEntry e = cat->entries[i];
         uint32_t j = i;
-        for (; j > 0 && strcmp(cat->entries[j - 1].name, e.name) > 0; j--)
+        for (; j > 0 && entry_cmp(&cat->entries[j - 1], &e) > 0; j--)
             cat->entries[j] = cat->entries[j - 1];
         cat->entries[j] = e;
     }
@@ -143,6 +186,10 @@ int xci_image_open(const xci_fs_t *fs, const xci_ref_t *ref, xci_image_t *img)
 {
     memset(img, 0, sizeof(*img));
     img->ref = *ref;
+    /* Images outside sdmc: live on a drive: its mount name. */
+    const char *colon = strstr(ref->path, ":/");
+    if (colon && strncmp(ref->path, "sdmc:", 5) != 0 && (size_t)(colon - ref->path) < XCI_VOLUME_MAX)
+        memcpy(img->volume, ref->path, (size_t)(colon - ref->path));
     const char *name = last_component(ref->path);
     memcpy(img->name, name, strlen(name) + 1);
 
@@ -269,7 +316,25 @@ int xci_server_select_index(xci_server_t *s, hh_window_t *w, uint32_t index)
         return rc;
     if (index >= cat.count)
         return XciError_InvalidIndex;
-    return xci_server_select(s, w, cat.entries[index].name);
+    char path[XCI_PATH_MAX];
+    if (!entry_path(s, &cat.entries[index], path, sizeof(path)))
+        return XciError_InvalidPath;
+    return xci_server_select(s, w, path);
+}
+
+int xci_server_eject_volume(xci_server_t *s, hh_window_t *w, const char *volume)
+{
+    const xci_image_t *t = s->staged.open ? &s->staged : &s->cur;
+    if (!t->open || strcmp(t->volume, volume) != 0)
+        return 0;
+    if (__atomic_load_n(&w->swap_req, __ATOMIC_ACQUIRE) !=
+        __atomic_load_n(&w->swap_done, __ATOMIC_ACQUIRE))
+        return XciError_Busy;
+    /* A swap to nothing: the card comes out, and stays out. */
+    memset(&s->staged, 0, sizeof(s->staged));
+    s->gen++;
+    __atomic_store_n(&w->swap_req, s->gen, __ATOMIC_RELEASE);
+    return 0;
 }
 
 static bool serve_pages(xci_server_t *s, hh_window_t *w, uint32_t page, uint32_t count)
@@ -331,7 +396,7 @@ void xci_server_mark_current(const xci_server_t *s, xci_catalog_t *cat)
     for (uint32_t i = 0; i < cat->count; i++) {
         XciImageEntry *e = &cat->entries[i];
         e->flags &= ~XCI_IMAGE_FLAG_CURRENT;
-        if (!t->open || !join(path, sizeof(path), s->dir, e->name))
+        if (!t->open || !entry_path(s, e, path, sizeof(path)))
             continue;
         /* Split entries are named by their base, like ref.path. */
         if (strcmp(path, t->ref.path) == 0)
@@ -346,6 +411,7 @@ void xci_server_current(const xci_server_t *s, XciImageEntry *out)
     if (!t->open)
         return;
     memcpy(out->name, t->name, sizeof(out->name));
+    memcpy(out->volume, t->volume, sizeof(out->volume));
     out->size = t->total;
     out->parts = t->parts;
     out->flags = XCI_IMAGE_FLAG_CURRENT;
