@@ -98,7 +98,7 @@ int l3_attach(l3_t *l3, gc_image_t *img)
     memcpy(l3->card_id3, l3->card_uid + 7, sizeof(l3->card_id3));
 
     /* Lotus3 CardHeader: CupVersion, CardId1, then the XCI CardHeader
-     * verbatim. 0x100..0x1FF is inside Nintendo's signature, so it is copied
+     * verbatim. FS compares 0x100..0x1FF with page 0, so it is copied
      * byte-for-byte and never rewritten. The caller decrypts CardInfo and
      * appends the MAC per read (gc_asic_authenticate). */
     memset(l3->card_header, 0, sizeof(l3->card_header));

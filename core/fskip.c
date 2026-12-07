@@ -22,6 +22,8 @@ const size_t FSKIP_FS_BUILD_COUNT = sizeof(FSKIP_FS_BUILDS) / sizeof(FSKIP_FS_BU
 #define SITE_PRESENCE  0x18F280u /* STP X29, X30, [SP, #-0x10]!: inserted predicate */
 #define SITE_INITDATA  0x187A1Cu /* BL sub_191390: InitialData check */
 #define SITE_CARD_CERT 0x187B30u /* BL sub_18FDC0: card certificate RSA verify */
+#define SITE_HDR_SIG   0x187088u /* BL sub_18FCF0: card header RSA verify (page 0, Nintendo key) */
+#define SITE_HDR_SIG2  0x18728Cu /* BL sub_18FCF0: second header verify, key from the card (header 0x10F bit 7) */
 #define SITE_CRT0_BSS  0x30u     /* crt0's BL memset over .bss, in every build */
 #define SITE_GC_RANDOM 0x190480u /* game card random wrapper, the words below */
 
@@ -32,6 +34,8 @@ static const struct {
     { SITE_PRESENCE, 0xA9BF7BFDu },
     { SITE_INITDATA, 0x9400265Du },
     { SITE_CARD_CERT, 0x940020A4u },
+    { SITE_HDR_SIG, 0x9400231Au },
+    { SITE_HDR_SIG2, 0x94002299u },
 };
 
 /* Result wrapper(void *, void *buf, size_t size) around the csrng client: its
@@ -208,6 +212,11 @@ int fskip_build(const uint8_t *fs_kip, size_t len, const fskip_fs_t *fs, const f
     wr32(fs_text + SITE_PRESENCE + fs->shift, branch(INSN_B, base + SITE_PRESENCE + fs->shift, p->presence));
     wr32(fs_text + SITE_INITDATA + fs->shift, INSN_MOV_W0_0);
     wr32(fs_text + SITE_CARD_CERT + fs->shift, INSN_MOV_W0_0);
+    /* Rebuilt or converted images (merged updates, NSP -> XCI) lost Nintendo's
+     * header signature; without these FS resets the card after page 0
+     * (2002-2554) and reports it unreadable. */
+    wr32(fs_text + SITE_HDR_SIG + fs->shift, INSN_MOV_W0_0);
+    wr32(fs_text + SITE_HDR_SIG2 + fs->shift, INSN_MOV_W0_0);
     for (size_t i = 0; i < sizeof(GC_RANDOM_FILL) / sizeof(GC_RANDOM_FILL[0]); i++)
         wr32(fs_text + gc_random + 4 * (GC_RANDOM_CALL + i), GC_RANDOM_FILL[i]);
 

@@ -86,8 +86,9 @@ typedef struct {
 } l3_t;
 
 void l3_init(l3_t *l3, gc_random_fn rng, void *rng_ctx);
-/* Opens the image and builds the served card header. Verbatim: the signed
- * 0x100..0x1FF region is never modified, so Nintendo's signature verifies. */
+/* Opens the image and builds the served card header. Verbatim: FS hashes the
+ * 0x100..0x1FF region of page 0 against GetCardHeader. Its signature is not
+ * checked (FS KIP patch), so rebuilt images mount too. */
 int l3_attach(l3_t *l3, gc_image_t *img);
 void l3_set_cert(l3_t *l3, const uint8_t *cert, size_t len);
 void l3_set_raw(l3_t *l3, bool raw);

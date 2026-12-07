@@ -172,6 +172,8 @@ static blob_t fake_fs(uint32_t shift, uint64_t program_id, uint32_t svc_group4_c
     wr32(t + 0x18F280 + shift, 0xA9BF7BFDu);
     wr32(t + 0x187A1C + shift, 0x9400265Du);
     wr32(t + 0x187B30 + shift, 0x940020A4u);
+    wr32(t + 0x187088 + shift, 0x9400231Au);
+    wr32(t + 0x18728C + shift, 0x94002299u);
     for (size_t i = 0; i < sizeof(GC_RANDOM) / sizeof(GC_RANDOM[0]); i++)
         wr32(t + GC_RANDOM_AT + shift + 4 * i, GC_RANDOM[i]);
     return b;
@@ -237,6 +239,7 @@ static void check_output(const uint8_t *src, size_t src_len, const uint8_t *out,
     const uint8_t *fs = text + p->total;
     const uint32_t rng = GC_RANDOM_AT + shift + 16; /* from the BL on */
     const uint32_t patched[] = { 0x30,      0x18C3B0 + shift, 0x18F280 + shift, 0x187A1C + shift, 0x187B30 + shift,
+                                 0x187088 + shift, 0x18728C + shift,
                                  rng,       rng + 4,          rng + 8,          rng + 12,         rng + 16 };
     const size_t npatched = sizeof(patched) / sizeof(patched[0]);
     int same = 1;
@@ -261,6 +264,8 @@ static void check_output(const uint8_t *src, size_t src_len, const uint8_t *out,
         branch_target(rd32(fs + patched[2]), base + patched[2], 0x14000000u) == p->presence);
     chk("InitialData check MOV W0,#0", rd32(fs + patched[3]) == 0x52800000u);
     chk("card cert verify MOV W0,#0", rd32(fs + patched[4]) == 0x52800000u);
+    chk("card header verify MOV W0,#0", rd32(fs + patched[5]) == 0x52800000u);
+    chk("second card header verify MOV W0,#0", rd32(fs + patched[6]) == 0x52800000u);
     /* What the wrapper now runs: MOV W8,#0x11; STRB W8,[X0],#1; SUBS X1,X1,#1;
      * B.NE STRB; MOV W0,WZR. X0/X1 are the caller's buffer/size after the
      * wrapper's two MOVs, which stay. */
