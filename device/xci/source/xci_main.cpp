@@ -309,7 +309,12 @@ namespace ams::xci {
                 {
                     std::scoped_lock lk(g_lock);
                     done_before = w->swap_done;
-                    xci_server_step(std::addressof(g_srv), w);
+                    /* The card's drive went down with console sleep: hold
+                     * FS's reads (the hook waits) until it is back or the
+                     * wait ends and it is ejected. */
+                    if (!(g_srv.cur.volume[0] && usb::Asleep(g_srv.cur.volume))) {
+                        xci_server_step(std::addressof(g_srv), w);
+                    }
                     done_after = w->swap_done;
                 }
                 if (done_after != done_before) {

@@ -29,4 +29,8 @@ namespace ams::xci::usb {
     int List(const char *dir, void (*add)(void *cookie, const char *name, uint64_t size), void *cookie);
     uint32_t Drives(char (*names)[XCI_VOLUME_MAX], uint32_t max);
 
+    /* The drive dropped off with console sleep and may still come back:
+     * reads of its images should wait rather than fail. */
+    bool Asleep(const char *volume);
+
 }

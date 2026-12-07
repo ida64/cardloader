@@ -16,13 +16,20 @@ namespace ams::xci::usb {
         constexpr size_t MaxFiles  = 2 * XCI_MAX_PARTS + 1; /* current + staged parts, a probe */
         constexpr u8 ClassMassStorage = 0x08, SubclassScsi = 0x06, ProtocolBulkOnly = 0x50;
         constexpr TimeSpan PollPeriod = TimeSpan::FromMilliSeconds(200);
+        /* After waking, how long a drive that dropped off with the sleep has
+         * to come back before it counts as unplugged. */
+        constexpr TimeSpan ResumeWindow = TimeSpan::FromSeconds(10);
+        /* Not taken by any Nintendo module (psc_pm_module_id.hpp). */
+        constexpr auto PowerModuleId = static_cast<psc::PmModuleId>(120);
 
         struct Drive {
             bool used;          /* slot taken: sessions open or files still refer to it */
             bool live;          /* listed and readable */
             bool gone;          /* unplugged; reads fail */
+            bool asleep;        /* dropped off with console sleep; may come back */
             bool eject_pending; /* the library has not let go of it yet */
             int open_files;
+            u16 vid, pid;
             u8 if_num;
             u8 *cmd;            /* the slot's control/command buffer */
             UsbHsClientIfSession ifs;
@@ -66,6 +73,9 @@ namespace ams::xci::usb {
         Event g_available;
         UsbHsInterfaceFilter g_filter;
         UsbHsInterface g_ifaces[8];
+
+        os::ThreadType g_power_thread;
+        alignas(os::ThreadStackAlignment) u8 g_power_stack[0x2000];
 
         os::ThreadType g_thread;
         alignas(os::ThreadStackAlignment) u8 g_thread_stack[0x4000];
@@ -113,10 +123,10 @@ namespace ams::xci::usb {
             os::SleepThread(TimeSpan::FromMilliSeconds(ms));
         }
 
-        /* Reads stop at a drive that is gone: its sessions are closed. */
+        /* Reads stop at a drive that is gone or asleep: its sessions are closed. */
         int BdevRead(void *ctx, void *buf, uint64_t sector, uint32_t count) {
             Drive *d = static_cast<Drive *>(ctx);
-            return d->gone ? -1 : gc_msc_read(std::addressof(d->msc), buf, sector, count);
+            return d->gone || d->asleep ? -1 : gc_msc_read(std::addressof(d->msc), buf, sector, count);
         }
 
         const char *FsName(int type) {
@@ -149,24 +159,60 @@ namespace ams::xci::usb {
             return nullptr;
         }
 
+        /* Console sleep powers USB down: drives drop off and enumerate again
+         * on waking. Until ResumeWindow after waking, a drive that drops off
+         * sleeps instead of leaving. */
+        psc::PmModule g_power;
+        std::atomic<bool> g_sleeping;
+        std::atomic<s64> g_resume_until; /* os::Tick value */
+
+        bool Suspending() {
+            return g_sleeping.load() || os::GetSystemTick().GetInt64Value() < g_resume_until.load();
+        }
+
+        /* Same unit, same volume: a drive that slept is only taken back if
+         * it is the disk its open files map. */
+        bool SameDisk(const Drive &a, const Drive &b) {
+            return a.vid == b.vid && a.pid == b.pid && a.msc.block_count == b.msc.block_count &&
+                   std::strcmp(a.msc.vendor, b.msc.vendor) == 0 && std::strcmp(a.msc.product, b.msc.product) == 0 &&
+                   a.fat.type == b.fat.type && a.fat.part_lba == b.fat.part_lba &&
+                   a.fat.cluster_count == b.fat.cluster_count && a.fat.cluster_bytes == b.fat.cluster_bytes &&
+                   a.fat.heap_off == b.fat.heap_off;
+        }
+
         /* Takes the interface, finds a logical unit with a FAT volume and
-         * publishes it. Runs on the watcher without the library lock: the
-         * slot is not visible to anyone else until it is published. */
+         * publishes it, or hands it back to the drive it was before sleep.
+         * Runs on the watcher without the library lock: a new slot is not
+         * visible to anyone else until it is published, and a sleeping
+         * drive's slot is not read while it sleeps. */
         void Attach(UsbHsInterface *iface) {
+            const u16 vid = iface->device_desc.idVendor, pid = iface->device_desc.idProduct;
             size_t slot = 0;
+            Drive *sleeper = nullptr;
             {
                 std::scoped_lock lk(*g_lock);
-                while (slot < MaxDrives && g_drives[slot].used) {
-                    slot++;
+                for (auto &d : g_drives) {
+                    if (d.used && d.asleep && d.vid == vid && d.pid == pid) {
+                        sleeper = std::addressof(d);
+                    }
                 }
-                if (slot == MaxDrives) {
-                    g_log("usb: %04x:%04x ignored, %u drives already in use\n", iface->device_desc.idVendor,
-                          iface->device_desc.idProduct, static_cast<unsigned>(MaxDrives));
-                    return;
+                if (sleeper) {
+                    slot = sleeper - g_drives;
+                } else {
+                    while (slot < MaxDrives && g_drives[slot].used) {
+                        slot++;
+                    }
+                    if (slot == MaxDrives) {
+                        g_log("usb: %04x:%04x ignored, %u drives already in use\n", vid, pid, static_cast<unsigned>(MaxDrives));
+                        return;
+                    }
                 }
             }
-            Drive *d = std::addressof(g_drives[slot]);
+            static Drive probe; /* a sleeper's new sessions, until they are known to be its disk */
+            Drive *d = sleeper ? std::addressof(probe) : std::addressof(g_drives[slot]);
             std::memset(d, 0, sizeof(*d));
+            d->vid = vid;
+            d->pid = pid;
             d->cmd = g_cmd[slot];
             Result rc = usbHsAcquireUsbIf(std::addressof(d->ifs), iface);
             if (R_FAILED(rc)) {
@@ -209,6 +255,28 @@ namespace ams::xci::usb {
                 return;
             }
 
+            if (sleeper) {
+                if (!SameDisk(*sleeper, *d)) {
+                    /* Another disk: offered again once the sleeper's wait ends. */
+                    g_log("usb: %04x:%04x is not the %s that slept, held back\n", vid, pid, sleeper->name);
+                    CloseSessions(d);
+                    return;
+                }
+                std::scoped_lock lk(*g_lock);
+                sleeper->if_num = d->if_num;
+                sleeper->ifs = d->ifs;
+                sleeper->ep_in = d->ep_in;
+                sleeper->ep_out = d->ep_out;
+                sleeper->msc = d->msc;
+                sleeper->msc.io.ctx = sleeper;
+                sleeper->fat = d->fat;
+                sleeper->fat.dev.ctx = sleeper;
+                sleeper->asleep = false;
+                sleeper->live = true;
+                g_log("usb: %s back after sleep\n", sleeper->name);
+                return;
+            }
+
             std::scoped_lock lk(*g_lock);
             util::SNPrintf(d->name, sizeof(d->name), "ums%u", static_cast<unsigned>(slot));
             d->used = true;
@@ -217,14 +285,16 @@ namespace ams::xci::usb {
                   static_cast<unsigned long>(d->msc.block_count >> 11), FsName(d->fat.type));
         }
 
-        /* usb:hs dropped interfaces it no longer has: those drives are gone. */
+        /* usb:hs dropped interfaces it no longer has: those drives are gone,
+         * or, around console sleep, asleep until they come back. */
         void Detach() {
             s32 total = 0;
             if (R_FAILED(usbHsQueryAcquiredInterfaces(g_ifaces, sizeof(g_ifaces), std::addressof(total)))) {
                 total = 0;
             }
+            const bool suspending = Suspending();
             for (auto &d : g_drives) {
-                if (!d.used || d.gone) {
+                if (!d.used || d.gone || d.asleep) {
                     continue;
                 }
                 bool present = false;
@@ -237,12 +307,43 @@ namespace ams::xci::usb {
                 {
                     /* No read is in flight once the lock is ours. */
                     std::scoped_lock lk(*g_lock);
-                    d.gone = true;
                     d.live = false;
-                    d.eject_pending = true;
-                    g_log("usb: %s removed\n", d.name);
+                    if (suspending) {
+                        d.asleep = true;
+                        g_log("usb: %s off with console sleep, waiting for it\n", d.name);
+                    } else {
+                        d.gone = true;
+                        d.eject_pending = true;
+                        g_log("usb: %s removed\n", d.name);
+                    }
                 }
                 CloseSessions(std::addressof(d));
+            }
+        }
+
+        void AttachAvailable();
+
+        /* The wake-up wait is over: drives still asleep were unplugged. Disks
+         * held back meanwhile get their turn. */
+        void Expire() {
+            if (Suspending()) {
+                return;
+            }
+            bool any = false;
+            {
+                std::scoped_lock lk(*g_lock);
+                for (auto &d : g_drives) {
+                    if (d.used && d.asleep) {
+                        d.asleep = false;
+                        d.gone = true;
+                        d.eject_pending = true;
+                        any = true;
+                        g_log("usb: %s did not come back after sleep\n", d.name);
+                    }
+                }
+            }
+            if (any) {
+                AttachAvailable();
             }
         }
 
@@ -272,6 +373,34 @@ namespace ams::xci::usb {
             }
         }
 
+        /* psc: the sleep notice comes before USB powers down (it is a
+         * dependency), the wake notice after it is back. */
+        void PowerThread(void *) {
+            while (true) {
+                g_power.GetEventPointer()->Wait();
+                psc::PmState state;
+                psc::PmFlagSet flags;
+                if (R_FAILED(g_power.GetRequest(std::addressof(state), std::addressof(flags)))) {
+                    continue;
+                }
+                switch (state) {
+                    case psc::PmState_SleepReady:
+                    case psc::PmState_EssentialServicesSleepReady:
+                        g_sleeping = true;
+                        break;
+                    case psc::PmState_FullAwake:
+                    case psc::PmState_MinimumAwake:
+                        if (g_sleeping.exchange(false)) {
+                            g_resume_until = (os::GetSystemTick() + os::ConvertToTick(ResumeWindow)).GetInt64Value();
+                        }
+                        break;
+                    default:
+                        break;
+                }
+                g_power.Acknowledge(state, ResultSuccess());
+            }
+        }
+
         void WatcherThread(void *) {
             Event *changed = usbHsGetInterfaceStateChangeEvent();
             AttachAvailable();
@@ -287,6 +416,7 @@ namespace ams::xci::usb {
                     Detach();
                 }
                 Retire();
+                Expire();
             }
         }
 
@@ -335,6 +465,27 @@ namespace ams::xci::usb {
         R_ABORT_UNLESS(os::CreateThread(std::addressof(g_thread), WatcherThread, nullptr, g_thread_stack, sizeof(g_thread_stack), 16, -2));
         os::SetThreadNamePointer(std::addressof(g_thread), "xci-usb");
         os::StartThread(std::addressof(g_thread));
+
+        /* Notified before USB sleeps and after it wakes. Without it, a drive
+         * dropping off with sleep reads as unplugged. */
+        const psc::PmModuleId deps[] = { psc::PmModuleId_Usb, psc::PmModuleId_Fs };
+        rc = g_power.Initialize(PowerModuleId, deps, util::size(deps), os::EventClearMode_AutoClear);
+        if (R_FAILED(rc)) {
+            g_log("usb: psc module failed rc=0x%x, sleep ejects drive images\n", rc.GetValue());
+            return;
+        }
+        R_ABORT_UNLESS(os::CreateThread(std::addressof(g_power_thread), PowerThread, nullptr, g_power_stack, sizeof(g_power_stack), 16, -2));
+        os::SetThreadNamePointer(std::addressof(g_power_thread), "xci-power");
+        os::StartThread(std::addressof(g_power_thread));
+    }
+
+    bool Asleep(const char *volume) {
+        for (const auto &d : g_drives) {
+            if (d.used && d.asleep && std::strcmp(d.name, volume) == 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     bool IsDrivePath(const char *path) {

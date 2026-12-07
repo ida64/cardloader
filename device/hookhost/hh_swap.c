@@ -3,8 +3,10 @@
 
 #include <string.h>
 
-/* The sysmodule's reader polls every 1 ms; give up after ~5 s of silence. */
-#define HH_WINDOW_WAIT_STEPS 50000u
+/* The sysmodule's reader polls every 1 ms. It holds reads while the card's USB
+ * drive comes back from console sleep (up to 10 s), so give up after ~15 s of
+ * silence. */
+#define HH_WINDOW_WAIT_STEPS 150000u
 
 int hh_window_read(hh_window_t *w, void *buf, uint64_t off, size_t n)
 {
