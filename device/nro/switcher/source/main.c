@@ -4,7 +4,8 @@
  *   of icons that scrolls on as the selection moves.
  *
  *   Left/Right move (hold to repeat)   L/R  page
- *   A          insert the highlighted game (hot swap)
+ *   A          insert the highlighted game (hot swap); once it is in, back
+ *              to HOME, where the game card waits
  *   Y          refresh                 X    Setup (FS KIP)
  *   + or B     exit
  *
@@ -35,18 +36,42 @@
 #define BAR_Y       648
 #define POLL_FRAMES 15  /* GetStatus every ~250 ms */
 
-static const SDL_Color BG      = { 0xF2, 0xF2, 0xF2, 255 };
-static const SDL_Color INK     = { 0x22, 0x22, 0x22, 255 };
-static const SDL_Color MUTED   = { 0x74, 0x74, 0x74, 255 };
-static const SDL_Color LINE    = { 0xD2, 0xD2, 0xD2, 255 };
-static const SDL_Color EDGE    = { 0xCC, 0xCC, 0xCC, 255 };
-static const SDL_Color ACCENT  = { 0x00, 0xBE, 0xE6, 255 };
-static const SDL_Color SHADOW  = { 0x00, 0x00, 0x00, 40 };
+/* Light theme; theme_init() swaps in the dark one when the system uses it. */
+static SDL_Color BG      = { 0xF2, 0xF2, 0xF2, 255 };
+static SDL_Color INK     = { 0x22, 0x22, 0x22, 255 };
+static SDL_Color MUTED   = { 0x74, 0x74, 0x74, 255 };
+static SDL_Color LINE    = { 0xD2, 0xD2, 0xD2, 255 };
+static SDL_Color EDGE    = { 0xCC, 0xCC, 0xCC, 255 };
+static SDL_Color ACCENT  = { 0x00, 0xBE, 0xE6, 255 };
+static SDL_Color SHADOW  = { 0x00, 0x00, 0x00, 40 };
 static const SDL_Color BADGE   = { 0x00, 0x00, 0x00, 170 };
 static const SDL_Color WHITE   = { 0xFF, 0xFF, 0xFF, 255 };
-static const SDL_Color OK      = { 0x2E, 0xA0, 0x5C, 255 };
-static const SDL_Color PENDING = { 0xF0, 0x8C, 0x00, 255 };
-static const SDL_Color BAD     = { 0xE6, 0x00, 0x12, 255 };
+static SDL_Color OK      = { 0x2E, 0xA0, 0x5C, 255 };
+static SDL_Color PENDING = { 0xF0, 0x8C, 0x00, 255 };
+static SDL_Color BAD     = { 0xE6, 0x00, 0x12, 255 };
+
+/* HOME's Basic Black / Basic White setting. */
+static void theme_init(void)
+{
+    ColorSetId id = ColorSetId_Light;
+    if (R_SUCCEEDED(setsysInitialize())) {
+        if (R_FAILED(setsysGetColorSetId(&id)))
+            id = ColorSetId_Light;
+        setsysExit();
+    }
+    if (id != ColorSetId_Dark)
+        return;
+    BG      = (SDL_Color){ 0x2D, 0x2D, 0x2D, 255 };
+    INK     = (SDL_Color){ 0xFF, 0xFF, 0xFF, 255 };
+    MUTED   = (SDL_Color){ 0xA8, 0xA8, 0xA8, 255 };
+    LINE    = (SDL_Color){ 0x4D, 0x4D, 0x4D, 255 };
+    EDGE    = (SDL_Color){ 0x5A, 0x5A, 0x5A, 255 };
+    ACCENT  = (SDL_Color){ 0x00, 0xFF, 0xC8, 255 };
+    SHADOW  = (SDL_Color){ 0x00, 0x00, 0x00, 90 };
+    OK      = (SDL_Color){ 0x4C, 0xD9, 0x64, 255 };
+    PENDING = (SDL_Color){ 0xFF, 0xA5, 0x2B, 255 };
+    BAD     = (SDL_Color){ 0xFF, 0x4D, 0x4D, 255 };
+}
 
 typedef struct {
     XciImageEntry e;
@@ -562,6 +587,7 @@ int main(void)
         gfx_exit(&g_gfx);
         return 1;
     }
+    theme_init();
     xci_sel_init(&g_sel);
 
     /* A KIP built for another package2 must not survive the next reboot. */
@@ -632,6 +658,11 @@ int main(void)
             if (g_have_status) {
                 const xci_sel_phase_t before = g_sel.phase;
                 xci_sel_poll(&g_sel, &g_status);
+                /* The card is in: HOME, where it can be started. Where
+                 * HOME cannot be requested, stay and show the result. */
+                if (before == XCI_SEL_SWAPPING && g_sel.phase == XCI_SEL_DONE &&
+                    R_SUCCEEDED(libappletRequestHomeMenu()))
+                    break;
                 /* A finished swap moves the Inserted badge. */
                 if (before == XCI_SEL_SWAPPING && g_sel.phase != XCI_SEL_SWAPPING)
                     request_list();
