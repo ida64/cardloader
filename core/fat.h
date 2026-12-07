@@ -56,6 +56,12 @@ typedef struct {
 int  gc_fat_mount(gc_fat_t *fs, const gc_bdev_t *dev);
 void gc_fat_unmount(gc_fat_t *fs);
 
+/* Calls add() for every regular file directly in dir ("" or "/" is the root),
+ * in directory order, with its long name as UTF-8 (FAT: the 8.3 name when it
+ * has no long one). */
+int  gc_fat_list(gc_fat_t *fs, const char *dir, void (*add)(void *cookie, const char *name, uint64_t size),
+                 void *cookie);
+
 /* Size of a regular file. */
 int  gc_fat_stat(gc_fat_t *fs, const char *path, uint64_t *size);
 

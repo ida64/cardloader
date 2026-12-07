@@ -164,6 +164,7 @@ typedef struct {
     int contig;
     int dir;
     int fixed_root; /* FAT12/16 root directory region */
+    int corrupt;    /* exFAT: ValidDataLength beyond DataLength */
 } node_t;
 
 typedef struct {
@@ -268,12 +269,6 @@ static int name_eq(const char *a, size_t an, const char *b, size_t bn)
     return 1;
 }
 
-static int u16_name_eq(gc_fat_t *fs, size_t units, const char *nm, size_t nlen)
-{
-    size_t k = utf16_to_utf8(fs->name16, units, fs->name8);
-    return name_eq(fs->name8, k, nm, nlen);
-}
-
 static uint8_t sfn_checksum(const uint8_t *e)
 {
     uint8_t s = 0;
@@ -299,10 +294,18 @@ static size_t sfn_string(const uint8_t *e, char *o)
     return k;
 }
 
-static int fat_find(gc_fat_t *fs, const node_t *dn, const char *nm, size_t nlen, node_t *out)
+/* Directory iteration: visit() sees every live file or directory entry with
+ * its name (long name when there is one) and, on FAT, its 8.3 short name.
+ * visit returns 0 to go on, >0 to stop (iteration returns 0), <0 an error.
+ * The iteration returns 1 at the end of the directory. */
+typedef int (*visit_fn)(void *ctx, const char *name, size_t len, const char *sfn, size_t sfn_len,
+                        const node_t *n);
+
+static int fat_iter(gc_fat_t *fs, const node_t *dn, visit_fn visit, void *ctx)
 {
     static const uint8_t lfn_pos[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
     uint8_t e[32];
+    char sfn[13];
     dir_t d;
     unsigned lfn_seq = 0, lfn_n = 0; /* lfn_seq: last sequence seen, 0 = none */
     uint8_t lfn_sum = 0;
@@ -315,7 +318,7 @@ static int fat_find(gc_fat_t *fs, const node_t *dn, const char *nm, size_t nlen,
         if (rc < 0)
             return rc;
         if (rc == 0 || e[0] == 0x00)
-            return GC_FAT_ENOENT;
+            return 1;
         if (e[0] == 0xE5) {
             lfn_seq = 0;
             continue;
@@ -344,34 +347,36 @@ static int fat_find(gc_fat_t *fs, const node_t *dn, const char *nm, size_t nlen,
         if (e[11] & 0x08) /* volume label */
             continue;
 
-        int match = 0;
+        size_t sfn_len = sfn_string(e, sfn);
+        size_t len = 0;
         if (have_lfn) {
             size_t units = 0, max = (size_t)lfn_n * 13;
             while (units < max && fs->name16[units] != 0x0000)
                 units++;
-            match = u16_name_eq(fs, units, nm, nlen);
-        }
-        if (!match) {
-            size_t k = sfn_string(e, fs->name8);
-            match = name_eq(fs->name8, k, nm, nlen);
-        }
-        if (!match)
-            continue;
-
-        memset(out, 0, sizeof *out);
-        out->dir = (e[11] & 0x10) != 0;
-        out->first = rd16(e + 26);
-        if (fs->type == GC_FAT_32)
-            out->first |= (uint32_t)rd16(e + 20) << 16;
-        if (out->dir) {
-            if (out->first == 0) /* ".." of a first-level subdirectory */
-                root_node(fs, out);
-            else
-                out->size = out->vdl = UINT64_MAX;
+            len = utf16_to_utf8(fs->name16, units, fs->name8);
         } else {
-            out->size = out->vdl = gc_rd32(e + 28);
+            memcpy(fs->name8, sfn, sfn_len);
+            len = sfn_len;
         }
-        return 0;
+        fs->name8[len] = 0;
+
+        node_t n;
+        memset(&n, 0, sizeof n);
+        n.dir = (e[11] & 0x10) != 0;
+        n.first = rd16(e + 26);
+        if (fs->type == GC_FAT_32)
+            n.first |= (uint32_t)rd16(e + 20) << 16;
+        if (n.dir) {
+            if (n.first == 0) /* ".." of a first-level subdirectory */
+                root_node(fs, &n);
+            else
+                n.size = n.vdl = UINT64_MAX;
+        } else {
+            n.size = n.vdl = gc_rd32(e + 28);
+        }
+        rc = visit(ctx, fs->name8, len, sfn, sfn_len, &n);
+        if (rc)
+            return rc > 0 ? 0 : rc;
     }
 }
 
@@ -385,7 +390,7 @@ static uint16_t exfat_csum(uint16_t s, const uint8_t *e, int primary)
     return s;
 }
 
-static int exfat_find(gc_fat_t *fs, const node_t *dn, const char *nm, size_t nlen, node_t *out)
+static int exfat_iter(gc_fat_t *fs, const node_t *dn, visit_fn visit, void *ctx)
 {
     uint8_t e[32];
     dir_t d;
@@ -402,7 +407,7 @@ static int exfat_find(gc_fat_t *fs, const node_t *dn, const char *nm, size_t nle
         if (rc < 0)
             return rc;
         if (rc == 0 || e[0] == 0x00)
-            return GC_FAT_ENOENT;
+            return 1;
 
         if (remain) {
             if ((e[0] & 0xC0) == 0xC0) { /* in-use secondary entry */
@@ -426,13 +431,14 @@ static int exfat_find(gc_fat_t *fs, const node_t *dn, const char *nm, size_t nle
                     continue;
                 if (csum != want || !name_len || name_pos != name_len)
                     continue;
-                if (!u16_name_eq(fs, name_len, nm, nlen))
-                    continue;
                 cand.dir = (attr & 0x10) != 0;
-                if (cand.vdl > cand.size)
-                    return GC_FAT_ECORRUPT;
-                *out = cand;
-                return 0;
+                cand.corrupt = cand.vdl > cand.size;
+                size_t len = utf16_to_utf8(fs->name16, name_len, fs->name8);
+                fs->name8[len] = 0;
+                rc = visit(ctx, fs->name8, len, NULL, 0, &cand);
+                if (rc)
+                    return rc > 0 ? 0 : rc;
+                continue;
             }
             remain = 0; /* broken set: reconsider this entry as a primary */
         }
@@ -446,6 +452,35 @@ static int exfat_find(gc_fat_t *fs, const node_t *dn, const char *nm, size_t nle
             memset(&cand, 0, sizeof cand);
         }
     }
+}
+
+static int dir_iter(gc_fat_t *fs, const node_t *dn, visit_fn visit, void *ctx)
+{
+    return fs->type == GC_FAT_EX ? exfat_iter(fs, dn, visit, ctx) : fat_iter(fs, dn, visit, ctx);
+}
+
+typedef struct {
+    const char *name;
+    size_t len;
+    node_t *out;
+} find_t;
+
+static int find_visit(void *ctx, const char *name, size_t len, const char *sfn, size_t sfn_len, const node_t *n)
+{
+    find_t *f = (find_t *)ctx;
+    if (!name_eq(name, len, f->name, f->len) && !(sfn && name_eq(sfn, sfn_len, f->name, f->len)))
+        return 0;
+    if (n->corrupt)
+        return GC_FAT_ECORRUPT;
+    *f->out = *n;
+    return 1;
+}
+
+static int dir_find(gc_fat_t *fs, const node_t *dn, const char *nm, size_t nlen, node_t *out)
+{
+    find_t f = { nm, nlen, out };
+    int rc = dir_iter(fs, dn, find_visit, &f);
+    return rc == 1 ? GC_FAT_ENOENT : rc;
 }
 
 static int lookup(gc_fat_t *fs, const char *path, node_t *out)
@@ -465,8 +500,7 @@ static int lookup(gc_fat_t *fs, const char *path, node_t *out)
         if (!cur.dir)
             return GC_FAT_ENOTFILE;
         node_t next;
-        int rc = fs->type == GC_FAT_EX ? exfat_find(fs, &cur, p, (size_t)(e - p), &next)
-                                       : fat_find(fs, &cur, p, (size_t)(e - p), &next);
+        int rc = dir_find(fs, &cur, p, (size_t)(e - p), &next);
         if (rc)
             return rc;
         cur = next;
@@ -610,6 +644,39 @@ static int try_volume(gc_fat_t *fs, uint64_t lba)
     return rc;
 }
 
+/* GPT (behind a protective MBR): the first partition holding a FAT volume. */
+static int try_gpt(gc_fat_t *fs)
+{
+    int rc = cache_load(fs, &fs->dir_cache, 1);
+    if (rc)
+        return rc;
+    const uint8_t *h = fs->dir_cache.buf;
+    if (memcmp(h, "EFI PART", 8) != 0)
+        return GC_FAT_EUNSUP;
+    const uint64_t table = gc_rd64(h + 0x48);
+    uint32_t count = gc_rd32(h + 0x50);
+    const uint32_t size = gc_rd32(h + 0x54);
+    if (size < 0x80 || size > GC_SECTOR_SIZE || GC_SECTOR_SIZE % size)
+        return GC_FAT_EUNSUP;
+    if (count > 128)
+        count = 128;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint64_t at = (uint64_t)i * size;
+        rc = cache_load(fs, &fs->dir_cache, table + at / GC_SECTOR_SIZE);
+        if (rc)
+            return rc;
+        const uint8_t *e = fs->dir_cache.buf + at % GC_SECTOR_SIZE;
+        static const uint8_t unused[16];
+        const uint64_t first = gc_rd64(e + 0x20);
+        if (memcmp(e, unused, sizeof unused) == 0 || first == 0)
+            continue;
+        rc = try_volume(fs, first);
+        if (rc == 0 || rc == GC_FAT_EIO)
+            return rc;
+    }
+    return GC_FAT_EUNSUP;
+}
+
 int gc_fat_mount(gc_fat_t *fs, const gc_bdev_t *dev)
 {
     uint8_t mbr[66];
@@ -631,10 +698,12 @@ int gc_fat_mount(gc_fat_t *fs, const gc_bdev_t *dev)
     rc = GC_FAT_EUNSUP;
     if (mbr[64] != 0x55 || mbr[65] != 0xAA)
         goto out;
+    bool gpt = false;
     for (int i = 0; i < 4; i++) {
         const uint8_t *p = mbr + 16 * i;
         uint8_t type = p[4];
         uint32_t start = gc_rd32(p + 8);
+        gpt = gpt || type == 0xEE;
         /* skip empty, extended and GPT-protective entries */
         if (!type || !start || type == 0x05 || type == 0x0F || type == 0x85 || type == 0xEE)
             continue;
@@ -642,13 +711,45 @@ int gc_fat_mount(gc_fat_t *fs, const gc_bdev_t *dev)
         if (rc == 0 || rc == GC_FAT_EIO)
             goto out;
     }
-    rc = GC_FAT_EUNSUP;
+    rc = gpt ? try_gpt(fs) : GC_FAT_EUNSUP;
 out:
     if (rc) {
         memset(fs, 0, sizeof *fs);
         return rc;
     }
     return 0;
+}
+
+typedef struct {
+    void (*add)(void *cookie, const char *name, uint64_t size);
+    void *cookie;
+} list_t;
+
+static int list_visit(void *ctx, const char *name, size_t len, const char *sfn, size_t sfn_len, const node_t *n)
+{
+    (void)len;
+    (void)sfn;
+    (void)sfn_len;
+    list_t *l = (list_t *)ctx;
+    if (!n->dir && !n->corrupt)
+        l->add(l->cookie, name, n->size);
+    return 0;
+}
+
+int gc_fat_list(gc_fat_t *fs, const char *dir, void (*add)(void *cookie, const char *name, uint64_t size),
+                void *cookie)
+{
+    node_t d;
+    if (!fs || !dir || !add || fs->type == GC_FAT_NONE)
+        return GC_FAT_EINVAL;
+    int rc = lookup(fs, dir, &d);
+    if (rc)
+        return rc;
+    if (!d.dir)
+        return GC_FAT_ENOTFILE;
+    list_t l = { add, cookie };
+    rc = dir_iter(fs, &d, list_visit, &l);
+    return rc == 1 ? 0 : rc;
 }
 
 void gc_fat_unmount(gc_fat_t *fs)

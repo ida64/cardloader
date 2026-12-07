@@ -400,6 +400,26 @@ static int mount_mem(gc_fat_t *fs, memdev_t *md, const uint8_t *img, uint64_t si
     return gc_fat_mount(fs, &dev);
 }
 
+/* gc_fat_list output as "name:size;" in directory order. */
+typedef struct {
+    char buf[2048];
+    size_t n;
+} names_t;
+
+static void names_add(void *cookie, const char *name, uint64_t size)
+{
+    names_t *l = (names_t *)cookie;
+    l->n += (size_t)snprintf(l->buf + l->n, sizeof l->buf - l->n, "%s:%llu;", name, (unsigned long long)size);
+}
+
+static const char *list_names(gc_fat_t *fs, const char *dir, names_t *l, int *rc)
+{
+    l->n = 0;
+    l->buf[0] = 0;
+    *rc = gc_fat_list(fs, dir, names_add, l);
+    return l->buf;
+}
+
 static void check_file(gc_fat_t *fs, const memdev_t *md, const char *tag, const char *path,
                        const uint8_t *want, uint64_t size, long want_runs)
 {
@@ -723,6 +743,20 @@ static void test_fat32(void)
     check_file(&fs, &md, "fat32", "/L1//l2/L3/deep file.DAT", ddata, dsize, -1);
     check_file(&fs, &md, "fat32", "Tail.bin", &one, 1, 1);
     check_file(&fs, &md, "fat32", "zero.bin", &one, 0, 0);
+    {
+        names_t l;
+        int lrc;
+        const char *s = list_names(&fs, "L1/L2/L3", &l, &lrc);
+        char want[64];
+        snprintf(want, sizeof want, "Deep File.dat:%llu;", (unsigned long long)dsize);
+        ck(lrc == 0 && strcmp(s, want) == 0, "fat32 list nested dir: long name, files only rc=%d [%s]", lrc, s);
+        s = list_names(&fs, "/", &l, &lrc);
+        ck(lrc == 0 && strstr(s, "Frag Many Runs.bin:") && strstr(s, "ExactlyTwentySixCharacters:700;") &&
+               strstr(s, "Tail.bin:1;") && !strstr(s, "L1:") && !strstr(s, "LoopDir:"),
+           "fat32 list root: long names, sizes, no directories rc=%d", lrc);
+        lrc = gc_fat_list(&fs, "Tail.bin", names_add, &l);
+        ck(lrc == GC_FAT_ENOTFILE, "fat32 list of a file refused rc=%d", lrc);
+    }
 
     uint8_t buf[10 * 512];
     gc_run_t r[GC_MAX_RUNS];
@@ -854,6 +888,17 @@ static void test_exfat(void)
     check_err(&fs, "exfat", "Games Folder/BadSum.bin", GC_FAT_ENOENT);
     check_err(&fs, "exfat", "filler07/x", GC_FAT_ENOTFILE);
     {
+        names_t l;
+        int lrc;
+        const char *s = list_names(&fs, "Games Folder", &l, &lrc);
+        char want[512];
+        snprintf(want, sizeof want,
+                 "My Long Mixed-Case Name.xci:%llu;Contiguous Game Image With A Very Long Name.xci:%llu;"
+                 "Sparse.bin:12288;Caf\xc3\xa9 Ex.bin:5000;Empty.bin:0;",
+                 (unsigned long long)size, (unsigned long long)csize);
+        ck(lrc == 0 && strcmp(s, want) == 0, "exfat list: live sets only, UTF-8 names rc=%d [%s]", lrc, s);
+    }
+    {
         uint8_t b[3 * 4096];
         memset(b, 0xEE, sizeof b);
         rc = gc_fat_read(&fs, "Games Folder/Sparse.bin", 0, b, sizeof b);
@@ -870,6 +915,60 @@ static void test_exfat(void)
     free(cdata);
     free(vdisk);
     free(vwant);
+    free(m.img);
+}
+
+/* exFAT in the second entry of a GPT behind a protective MBR, the layout a
+ * drive formatted on macOS or Windows usually has. */
+static void test_gpt(void)
+{
+    mk_t m;
+    md_t root;
+    gc_fat_t fs;
+    memdev_t md;
+    mk_exfat(&m, 9, 3, 3000, 2048);
+    uint32_t rcl[1] = {4};
+    md_init(&root, &m, rcl, 1, 1);
+    uint8_t *e = dent(&root);
+    e[0] = 0x81; /* allocation bitmap */
+    put32(e + 20, 2);
+    e = dent(&root);
+    e[0] = 0x82; /* up-case table */
+    put32(e + 20, 3);
+    uint32_t cl[2] = {40, 41};
+    uint64_t size = 2 * 4096ull - 7;
+    uint8_t *data = pattern(size, 21);
+    chain(&m, cl, 2);
+    write_data(&m, cl, 2, data, size);
+    ex_add_a(&root, "game.xci", 0x20, cl[0], size, 0);
+
+    memset(m.img + 446, 0, 64);
+    mbr_entry(m.img, 0, 0xEE, 1, 0xFFFFFFFFu);
+    uint8_t *h = m.img + 512;
+    memset(h, 0, 512);
+    memcpy(h, "EFI PART", 8);
+    put64(h + 0x48, 2);
+    put32(h + 0x50, 4);
+    put32(h + 0x54, 128);
+    uint8_t *t = m.img + 1024;
+    memset(t, 0, 512);
+    memset(t, 0x11, 16);
+    put64(t + 0x20, 40); /* decoy: no volume there */
+    memset(t + 128, 0x22, 16);
+    put64(t + 128 + 0x20, 2048);
+
+    int rc = mount_mem(&fs, &md, m.img, m.size);
+    ck(rc == 0 && fs.type == GC_FAT_EX && fs.part_lba == 2048, "gpt: exfat in the 2nd entry rc=%d lba=%llu", rc,
+       (unsigned long long)fs.part_lba);
+    check_file(&fs, &md, "gpt", "game.xci", data, size, 1);
+    names_t l;
+    const char *s = list_names(&fs, "", &l, &rc);
+    ck(rc == 0 && strstr(s, "game.xci:") == s, "gpt: list root rc=%d [%s]", rc, s);
+
+    memcpy(h, "EFI XXXX", 8);
+    rc = mount_mem(&fs, &md, m.img, m.size);
+    ck(rc == GC_FAT_EUNSUP, "gpt: bad header signature -> rc=%d", rc);
+    free(data);
     free(m.img);
 }
 
@@ -980,6 +1079,7 @@ int main(int argc, char **argv)
     test_fat32();
     test_fat32_4k();
     test_exfat();
+    test_gpt();
     test_exfat_big_cluster();
     test_mount_errors();
     if ((argc - 1) % 3) {
