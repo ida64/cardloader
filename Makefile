@@ -7,9 +7,9 @@ LDFLAGS ?=
 BUILD := build
 
 CORE_OBJS := $(BUILD)/crypto.o $(BUILD)/image.o $(BUILD)/xci.o $(BUILD)/lotus3.o $(BUILD)/gc_cert.o $(BUILD)/asic.o $(BUILD)/fat.o $(BUILD)/mount.o $(BUILD)/nca.o \
-             $(BUILD)/kip.o $(BUILD)/pkg2.o $(BUILD)/fskip.o
+             $(BUILD)/kip.o $(BUILD)/pkg2.o $(BUILD)/fskip.o $(BUILD)/msc.o
 DEMO_OBJS := $(BUILD)/fs.o $(BUILD)/main.o
-TESTS     := $(BUILD)/test_crypto $(BUILD)/test_mount $(BUILD)/test_fat $(BUILD)/test_kip $(BUILD)/test_cert $(BUILD)/test_l3raw $(BUILD)/test_swap $(BUILD)/test_view $(BUILD)/test_nca
+TESTS     := $(BUILD)/test_crypto $(BUILD)/test_mount $(BUILD)/test_fat $(BUILD)/test_kip $(BUILD)/test_cert $(BUILD)/test_l3raw $(BUILD)/test_swap $(BUILD)/test_view $(BUILD)/test_nca $(BUILD)/test_msc
 
 .PHONY: all check demo demo-raw image clean device nro-switch tesla
 all: check demo $(BUILD)/mkfskip
