@@ -54,8 +54,10 @@ void hh_swap_init(hh_swap_t *s, gc_asic_t *asic, gc_image_t *img, gc_mount_t *mo
                   uint32_t (*wake)(void));
 
 /* First mapping of the window: attach w->total's image, arm, wake the
- * detector. Returns the stage reached (HH_STAGE_*), also written to w. */
-uint32_t hh_swap_boot(hh_swap_t *s, hh_window_t *w);
+ * detector. A select still waiting for the sysmodule's switch is acked and
+ * inserted by hh_swap_poll once the switch is done. Returns the stage
+ * reached (HH_STAGE_*), also written to w. */
+uint32_t hh_swap_boot(hh_swap_t *s, hh_window_t *w, uint32_t now_ms);
 
 /* One step of a pending swap; call every HH_SWAP_POLL_MS with a monotonic
  * millisecond clock. */

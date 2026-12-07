@@ -141,7 +141,7 @@ static void window_ready(hh_window_t *w)
     mirror_exec(w);
     w->stage = HH_STAGE_MAPPED;
     __atomic_store_n(&g_window, w, __ATOMIC_RELEASE);
-    hh_swap_boot(&g_swap, w);
+    hh_swap_boot(&g_swap, w, hh_now_ms());
 }
 
 /* Runs on the window thread every HH_SWAP_POLL_MS after window_ready. */

@@ -111,12 +111,23 @@ static void set_mounted(gc_mount_t *m)
     m->countdown = 0;
 }
 
-uint32_t hh_swap_boot(hh_swap_t *s, hh_window_t *w)
+uint32_t hh_swap_boot(hh_swap_t *s, hh_window_t *w, uint32_t now_ms)
 {
     s->w = w;
-    /* A request staged before the window was mapped is already applied to
-     * w->total by the sysmodule. */
     s->target = __atomic_load_n(&w->swap_req, __ATOMIC_ACQUIRE);
+    /* A select that came before the window was mapped: the sysmodule only
+     * switches files once it sees the ack, so w->total still describes the
+     * old (at boot: no) image. Ack it and insert once the switch is done, as
+     * a swap would after its removal. */
+    if (s->target != __atomic_load_n(&w->swap_done, __ATOMIC_ACQUIRE)) {
+        gc_mount_request(s->mount, "window", false);
+        update_present(s);
+        w->stage = HH_STAGE_SWAP_DETACHED;
+        __atomic_store_n(&w->swap_ack, s->target, __ATOMIC_RELEASE);
+        s->t0 = now_ms;
+        s->state = HH_SWAP_DETACHED;
+        return w->stage;
+    }
     w->swap_ack = s->target;
     int rc = attach_window(s);
     if (rc != 0) {

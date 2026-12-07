@@ -309,7 +309,7 @@ int main(void)
     gc_mount_init(&g_mount, NULL, NULL);
     hh_swap_init(&g_swap, &g_asic, &g_img, &g_mount, wake);
     g_w->stage = HH_STAGE_MAPPED;
-    chk("hook boot reports no card", hh_swap_boot(&g_swap, g_w) == HH_STAGE_EMPTY && !g_swap.present);
+    chk("hook boot reports no card", hh_swap_boot(&g_swap, g_w, g_now) == HH_STAGE_EMPTY && !g_swap.present);
     for (int i = 0; i < 10; i++)
         hh_swap_poll(&g_swap, g_now += HH_SWAP_POLL_MS);
     chk("no card without a select", !g_swap.present && g_w->stage == HH_STAGE_EMPTY && g_wakes == 0);
@@ -430,6 +430,23 @@ int main(void)
     for (int i = 0; i < g_nfiles; i++)
         open_files += g_files[i].open;
     chk("incomplete selects closed their parts", open_files == 3);
+
+    // A select made before the hook maps the window (FS still starting):
+    // the hook boots with the switch pending and must insert the new image,
+    // not the one w->total still describes.
+    gc_asic_init(&g_asic, rng, NULL);
+    gc_mount_init(&g_mount, NULL, NULL);
+    hh_swap_init(&g_swap, &g_asic, &g_img, &g_mount, wake);
+    chk("select gamma before the hook boots", ipc_select("gamma") == 0);
+    usleep(20000);
+    chk("sysmodule waits for the hook's ack", g_w->swap_done != g_w->swap_req && g_w->total == 0x28000);
+    chk("hook boot defers to the pending switch", hh_swap_boot(&g_swap, g_w, g_now) == HH_STAGE_SWAP_DETACHED &&
+                                                  !g_swap.present);
+    run_swap();
+    chk("pending select inserted after boot", g_swap.present && g_w->stage == HH_STAGE_SWAP_INSERTED &&
+                                              g_w->swap_done == g_w->swap_req);
+    chk("ASIC holds gamma, not the image before it", g_asic.l3.xci_header[0x10D] == 0xC3 && g_w->total == 0x8000);
+    chk("read gamma", fs_read_pages(0x10, 0x10, buf2) == 0 && pages_are(buf2, 0x10, 0x10, 0xC3));
 
     g_stop = 1;
     pthread_join(sys, NULL);
