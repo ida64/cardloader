@@ -13,7 +13,7 @@ namespace ams::xci::usb {
 
         constexpr size_t MaxDrives = XCI_MAX_DRIVES;
         constexpr size_t DataSize  = 0x10000; /* per SCSI read: 128 sectors */
-        constexpr size_t MaxFiles  = 2 * XCI_MAX_PARTS + 1; /* current + staged parts, a probe */
+        constexpr size_t MaxFiles  = 3 * XCI_MAX_PARTS; /* current, staged and probe parts */
         constexpr u8 ClassMassStorage = 0x08, SubclassScsi = 0x06, ProtocolBulkOnly = 0x50;
         constexpr TimeSpan PollPeriod = TimeSpan::FromMilliSeconds(200);
         /* After waking, how long a drive that dropped off with the sleep has

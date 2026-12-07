@@ -21,6 +21,9 @@ Result xciGetCurrentImage(XciImageEntry *out);
 Result xciSelectImageByIndex(u32 index);
 Result xciSelectImageByPath(const char *path);
 Result xciGetLibraryPath(char *out, size_t size);
+/* size <= XCI_READ_MAX bytes at offset of an image (name or path, as for
+ * SelectImageByPath), read by the sysmodule: for images on USB drives. */
+Result xciReadImage(const char *path, u64 offset, void *out, size_t size);
 
 #ifdef __cplusplus
 }

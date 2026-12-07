@@ -41,7 +41,7 @@ namespace ams::xci {
         constexpr size_t PageSize    = HH_WINDOW_PAGE_SIZE;
         constexpr int    MaxLogLines = 1000;
         constexpr u32    LogPeriodMs = 250;
-        constexpr size_t MaxOpenFiles = 2 * XCI_MAX_PARTS + 1; /* current + staged parts, a probe */
+        constexpr size_t MaxOpenFiles = 3 * XCI_MAX_PARTS; /* current, staged and probe parts */
 
         /* The heap and alias regions are placed at random and reject shared
          * mappings, so step down until one address is accepted. */
@@ -532,6 +532,11 @@ namespace ams::xci {
 
     void GetLibraryPath(char *out, size_t size) {
         util::Strlcpy(out, g_srv.dir, size);
+    }
+
+    Result ReadImage(const char *path, u64 offset, void *out, size_t size) {
+        std::scoped_lock lk(g_lock);
+        R_RETURN(ToResult(xci_server_read_image(std::addressof(g_srv), path, offset, out, size)));
     }
 
 }

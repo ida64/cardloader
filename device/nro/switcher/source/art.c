@@ -11,6 +11,7 @@
 #include "image.h"
 #include "nca.h"
 #include "xci.h"
+#include "xci_client.h"
 
 static SDL_Surface *try_image(const char *dir, const char *base, const char *ext)
 {
@@ -108,34 +109,69 @@ static FILE *open_part(const char *library, const char *name, const char *ext, u
     return f;
 }
 
+/* An image on a USB drive: the sysmodule holds the drive, so it reads. */
+typedef struct {
+    char path[XCI_PATH_MAX];
+    u64 total;
+} remote_t;
+
+static int remote_read(void *ctx, void *buf, uint64_t sector, uint32_t count)
+{
+    const remote_t *r = ctx;
+    u64 off = sector * GC_SECTOR_SIZE, n = (u64)count * GC_SECTOR_SIZE;
+    u8 *b = buf;
+    while (n > 0) {
+        if (off >= r->total) { /* the rounded-up last sector */
+            memset(b, 0, (size_t)n);
+            break;
+        }
+        u64 take = r->total - off;
+        if (take > n)
+            take = n;
+        if (take > XCI_READ_MAX)
+            take = XCI_READ_MAX;
+        if (R_FAILED(xciReadImage(r->path, off, b, (size_t)take)))
+            return -1;
+        b += take;
+        off += take;
+        n -= take;
+    }
+    return 0;
+}
+
 #define ICON_MAX 0x20000
 
 int art_extract(keys_t *keys, const char *library, const XciImageEntry *e, const char *base)
 {
-    /* Drive images: the sysmodule holds the USB interface, this app cannot
-     * read them. */
-    if (e->volume[0])
-        return GC_NCA_ERR_IO;
-    const size_t len = strnlen(e->name, sizeof(e->name));
+    static remote_t remote;
+    gc_bdev_t dev;
     parts_t p = { 0 };
     u64 size, total = 0;
-    if (len > 4 && memcmp(e->name + len - 4, ".xci", 4) == 0) {
-        if ((p.f[0] = open_part(library, e->name, "", &size)) != NULL)
-            p.end[p.n++] = total = size;
+    if (e->volume[0]) {
+        snprintf(remote.path, sizeof(remote.path), "%.*s:%s%.*s", XCI_VOLUME_MAX - 1, e->volume, XCI_DRIVE_LIBRARY,
+                 XCI_NAME_MAX - 1, e->name);
+        remote.total = total = e->size;
+        dev = (gc_bdev_t){ remote_read, &remote };
     } else {
-        for (unsigned i = 0; i < e->parts && i < XCI_MAX_PARTS; i++) {
-            const char ext[] = { '.', 'x', 'c', (char)('0' + i), 0 };
-            if ((p.f[i] = open_part(library, e->name, ext, &size)) == NULL)
-                break;
-            total += size;
-            p.end[p.n++] = total;
+        const size_t len = strnlen(e->name, sizeof(e->name));
+        if (len > 4 && memcmp(e->name + len - 4, ".xci", 4) == 0) {
+            if ((p.f[0] = open_part(library, e->name, "", &size)) != NULL)
+                p.end[p.n++] = total = size;
+        } else {
+            for (unsigned i = 0; i < e->parts && i < XCI_MAX_PARTS; i++) {
+                const char ext[] = { '.', 'x', 'c', (char)('0' + i), 0 };
+                if ((p.f[i] = open_part(library, e->name, ext, &size)) == NULL)
+                    break;
+                total += size;
+                p.end[p.n++] = total;
+            }
         }
+        dev = (gc_bdev_t){ parts_read, &p };
     }
     int rc = GC_NCA_ERR_IO;
     u8 *icon = malloc(ICON_MAX);
     gc_control_t *c = malloc(sizeof(*c));
-    if (p.n > 0 && icon && c) {
-        gc_bdev_t dev = { parts_read, &p };
+    if (total > 0 && icon && c) {
         gc_run_t run = { 0, (total + GC_SECTOR_SIZE - 1) / GC_SECTOR_SIZE };
         gc_image_t img;
         gc_xci_t x;

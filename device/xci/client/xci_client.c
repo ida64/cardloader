@@ -52,3 +52,10 @@ Result xciGetLibraryPath(char *out, size_t size)
         .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_Out },
         .buffers = { { out, size } });
 }
+
+Result xciReadImage(const char *path, u64 offset, void *out, size_t size)
+{
+    return serviceDispatchIn(&g_xci, XciCmd_ReadImage, offset,
+        .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_In, SfBufferAttr_HipcMapAlias | SfBufferAttr_Out },
+        .buffers = { { path, strlen(path) + 1 }, { out, size } });
+}

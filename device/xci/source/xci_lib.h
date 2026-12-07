@@ -60,6 +60,7 @@ typedef struct {
     char dir[XCI_PATH_MAX];   /* library directory, ends with '/' */
     xci_image_t cur;          /* image the window describes */
     xci_image_t staged;       /* opened by a select, live once the hook acked */
+    xci_image_t probe;        /* last image a client read (icons), kept open */
     uint32_t gen;             /* last swap generation issued */
     uint32_t served;          /* last window request served */
     uint32_t read_failures;
@@ -95,6 +96,11 @@ int xci_server_select_index(xci_server_t *s, hh_window_t *w, uint32_t index);
  * its images, swap to nothing so the card comes out. Busy while another swap
  * runs; call again later. */
 int xci_server_eject_volume(xci_server_t *s, hh_window_t *w, const char *volume);
+
+/* Reads n bytes at off of any image, for clients that cannot reach its files
+ * themselves (icons from USB drives). The image stays open for the next read
+ * of it. 0 or an XciError_* (OpenFailed when the read itself fails). */
+int xci_server_read_image(xci_server_t *s, const char *name_or_path, uint64_t off, void *buf, size_t n);
 
 /* Reader step: serves one pending page request and completes a swap the hook
  * acknowledged. Returns true if it did either. */

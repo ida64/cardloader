@@ -21,6 +21,7 @@
 #define XCI_VOLUME_MAX   16    /* drive mount name incl. NUL ("ums0") */
 #define XCI_MAX_DRIVES   4     /* USB drives listed at once */
 #define XCI_DRIVE_LIBRARY "/xci/" /* the library directory on every drive */
+#define XCI_READ_MAX     0x10000 /* bytes one ReadImage returns at most */
 
 enum {
     XciCmd_GetWindow          = 0, /* out copy handle: the shared window (FS hook) */
@@ -30,6 +31,7 @@ enum {
     XciCmd_SelectImageByIndex = 4, /* in u32 index into ListImages' order */
     XciCmd_SelectImageByPath  = 5, /* in buffer path (NUL-terminated) */
     XciCmd_GetLibraryPath     = 6, /* out buffer path of the library directory */
+    XciCmd_ReadImage          = 7, /* in u64 offset, in buffer path, out buffer data (<= XCI_READ_MAX) */
 };
 
 #define XCI_IMAGE_FLAG_CURRENT 1u /* the image the card currently holds or is swapping to */

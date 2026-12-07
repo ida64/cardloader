@@ -49,4 +49,13 @@ namespace ams::xci {
         R_SUCCEED();
     }
 
+    Result Service::ReadImage(u64 offset, const sf::InBuffer &path, const sf::OutBuffer &out) {
+        R_UNLESS(out.GetSize() <= XCI_READ_MAX, xci::ResultInvalidPath());
+        char buf[XCI_PATH_MAX];
+        const size_t n = std::min(path.GetSize(), sizeof(buf) - 1);
+        std::memcpy(buf, path.GetPointer(), n);
+        buf[n] = 0;
+        R_RETURN(xci::ReadImage(buf, offset, out.GetPointer(), out.GetSize()));
+    }
+
 }

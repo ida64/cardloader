@@ -10,7 +10,8 @@
     AMS_SF_METHOD_INFO(C, H, 3, Result, GetCurrentImage,    (const sf::OutBuffer &out),                                                  (out))                 \
     AMS_SF_METHOD_INFO(C, H, 4, Result, SelectImageByIndex, (u32 index),                                                                 (index))               \
     AMS_SF_METHOD_INFO(C, H, 5, Result, SelectImageByPath,  (const sf::InBuffer &path),                                                  (path))                \
-    AMS_SF_METHOD_INFO(C, H, 6, Result, GetLibraryPath,     (const sf::OutBuffer &out),                                                  (out))
+    AMS_SF_METHOD_INFO(C, H, 6, Result, GetLibraryPath,     (const sf::OutBuffer &out),                                                  (out))                 \
+    AMS_SF_METHOD_INFO(C, H, 7, Result, ReadImage,          (u64 offset, const sf::InBuffer &path, const sf::OutBuffer &out),            (offset, path, out))
 
 AMS_SF_DEFINE_INTERFACE(ams::xci::impl, IService, AMS_XCI_I_SERVICE_INTERFACE_INFO, 0x00000000)
 
@@ -38,6 +39,7 @@ namespace ams::xci {
     Result SelectImageByIndex(u32 index);
     Result SelectImageByPath(const char *path);
     void GetLibraryPath(char *out, size_t size);
+    Result ReadImage(const char *path, u64 offset, void *out, size_t size);
 
     class Service {
         public:
@@ -48,6 +50,7 @@ namespace ams::xci {
             Result SelectImageByIndex(u32 index);
             Result SelectImageByPath(const sf::InBuffer &path);
             Result GetLibraryPath(const sf::OutBuffer &out);
+            Result ReadImage(u64 offset, const sf::InBuffer &path, const sf::OutBuffer &out);
     };
     static_assert(impl::IsIService<Service>);
 

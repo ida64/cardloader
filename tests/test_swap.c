@@ -530,6 +530,24 @@ int main(void)
     pthread_mutex_unlock(&g_srv_lock);
     chk("a drive leaving does not touch an SD image", rc == 0 && g_w->swap_req == req0);
 
+    // Clients read images through the sysmodule (icons from drives).
+    g_drives[0] = "ums0";
+    g_ndrives = 1;
+    pthread_mutex_lock(&g_srv_lock);
+    rc = xci_server_read_image(&g_srv, "ums0:/xci/omega.xci", 0x10 * 0x200, buf2, 8 * 0x200);
+    chk("read a drive image for a client", rc == 0 && pages_are(buf2, 0x10, 8, 0xD7));
+    rc = xci_server_read_image(&g_srv, "alpha.xci", 0x20 * 0x200, buf2, 4 * 0x200);
+    chk("read an SD image by name", rc == 0 && pages_are(buf2, 0x20, 4, 0xA1));
+    chk("read past an image's end fails", xci_server_read_image(&g_srv, "alpha.xci", 0x40000 - 0x200, buf2, 0x400) ==
+                                          XciError_OpenFailed);
+    chk("read of a missing image fails", xci_server_read_image(&g_srv, "nope.xci", 0, buf2, 0x200) == XciError_OpenFailed);
+    rc = xci_server_read_image(&g_srv, "ums0:/xci/omega.xci", 0, buf2, 0x200);
+    memfile_t *om = find("ums0:/xci/omega.xci");
+    const int om_open = om->open;
+    rc = rc || xci_server_eject_volume(&g_srv, g_w, "ums0");
+    pthread_mutex_unlock(&g_srv_lock);
+    chk("drive leaving closes the image a client was reading", rc == 0 && om_open == 1 && om->open == 0);
+
     g_stop = 1;
     pthread_join(sys, NULL);
     if (fails)

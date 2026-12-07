@@ -324,6 +324,8 @@ int xci_server_select_index(xci_server_t *s, hh_window_t *w, uint32_t index)
 
 int xci_server_eject_volume(xci_server_t *s, hh_window_t *w, const char *volume)
 {
+    if (s->probe.open && strcmp(s->probe.volume, volume) == 0)
+        xci_image_close(s->fs, &s->probe);
     const xci_image_t *t = s->staged.open ? &s->staged : &s->cur;
     if (!t->open || strcmp(t->volume, volume) != 0)
         return 0;
@@ -335,6 +337,22 @@ int xci_server_eject_volume(xci_server_t *s, hh_window_t *w, const char *volume)
     s->gen++;
     __atomic_store_n(&w->swap_req, s->gen, __ATOMIC_RELEASE);
     return 0;
+}
+
+int xci_server_read_image(xci_server_t *s, const char *name_or_path, uint64_t off, void *buf, size_t n)
+{
+    xci_ref_t ref;
+    int rc = xci_resolve(s->dir, name_or_path, &ref);
+    if (rc != 0)
+        return rc;
+    if (!s->probe.open || strcmp(s->probe.ref.path, ref.path) != 0) {
+        if (s->probe.open)
+            xci_image_close(s->fs, &s->probe);
+        rc = xci_image_open(s->fs, &ref, &s->probe);
+        if (rc != 0)
+            return rc;
+    }
+    return xci_image_read(s->fs, &s->probe, off, buf, n) == 0 ? 0 : XciError_OpenFailed;
 }
 
 static bool serve_pages(xci_server_t *s, hh_window_t *w, uint32_t page, uint32_t count)
